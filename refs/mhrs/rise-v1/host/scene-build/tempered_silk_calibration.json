@@ -1,0 +1,10 @@
+{
+  "radius_rate_scale": 0.235943,
+  "radius_rate_coefficient": 1.019813,
+  "initial_height_metres": -0.017547,
+  "drift_metres_per_frame": 0.004255,
+  "gravity_rate_scale": 0.003074,
+  "spin_direction": -1,
+  "minimum_spin_radians": 0.366297,
+  "maximum_spin_radians": 0.383972
+}

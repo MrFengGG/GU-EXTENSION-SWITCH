@@ -1,0 +1,24 @@
+# Toolchains & caches
+toolchains/
+**/.cache/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Rust & C/C++ build artifacts
+**/target/
+forge/build/
+*.o
+*.d
+*.a
+
+# Generated staging folders & repackaged ZIP archives (reproducible via package_all_route_a.ps1)
+dist/stage_*/
+dist/MHGU_All3Styles_SimpleModManager_Switch/
+dist/*.zip
+dist/_audit_zips.py
+MHGU_WORLD_STYLE_v1.3_Recomp.zip
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

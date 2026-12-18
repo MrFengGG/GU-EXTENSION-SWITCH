@@ -1,0 +1,11 @@
+/* Enhanced body slot, weapon bank (Common 0, Unique 1), source MOT, private weapon slot, samples. */
+RISE_BLADE(82,  0,   2, 200,  71)
+RISE_BLADE(92,  0,   3, 201,  67)
+RISE_BLADE(41,  1, 109, 202, 159)
+RISE_BLADE(58,  1, 109, 202, 159)
+RISE_BLADE(218, 1, 125, 203, 137)
+RISE_BLADE(30,  1, 156, 204,  64)
+RISE_BLADE(208, 1, 161, 205, 168)
+RISE_BLADE(210, 1, 163, 206, 230)
+RISE_BLADE(211, 1, 164, 207, 199)
+RISE_BLADE(247, 1, 330, 208, 122)

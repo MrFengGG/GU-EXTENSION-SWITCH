@@ -1,0 +1,21 @@
+本mod完全免费by_幼刀CDD&GPT
+
+MHGU 世界风格太刀 | v1.3 | Windows Recomp
+
+基于坏実（Akumi-xu）的世界风格太刀 v1.2 改编，CDD 二次开发，GPT / Codex 辅助。
+B站演示 https://www.bilibili.com/video/BV1mTC2zKE12/
+项目与反馈 https://github.com/CDD0321/MHGU-WORLD-STYLE-LONG-SWORD
+
+1. 退出游戏，备份存档，将旧版 MHGU_WORLD_STYLE 和其他替换太刀动作的 MOD 移出 mods。
+2. 将整个 MHGU_WORLD_STYLE 文件夹放进游戏的 mods 目录。检查路径为
+   mods/MHGU_WORLD_STYLE/romfs/nativeNX/plugins/mhw_ls_rebuild.nro
+3. 启用 MOD，装备太刀，在道具箱确认装备「世界风格」。重新打开风格列表，光标停在「世界风格」上，按 X 切换 GU 或世界操作。
+4. 卸载前先换回游戏原生风格，保存后退出游戏，再移出此 MOD。
+
+按游戏内键位标记，GU 用 R，世界用 ZR 发动气刃招式。世界操作下 R 收刀奔跑，收刀时按 ZR 直接拔刀气刃斩。
+攻击后按气刃键 + A 见切、气刃键 + B 特殊纳刀、气刃键 + X 气刃突刺。
+特殊纳刀后按 X 小居合，按气刃键大居合。有刃色时气刃突刺命中起跳，空中按 X 可提前下劈。
+
+本机测试环境为 MHGU 1.4.0、Windows MHGURecomp 0.21.0。其他版本、联机与第三方 MOD 的全部组合未经验证。
+原作 https://github.com/Akumi-xu/MHW-Long-Sword-Moveset-for-MHGU
+游戏及其素材权利归 CAPCOM。

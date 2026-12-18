@@ -1,0 +1,12 @@
+/* GU slot, first Bank 100 motion, airborne continuation, private slot, GU frame count. */
+RISE_FIELD(DRAW,       2,   2,   0,   82,  71)
+RISE_FIELD(SHEATHE,    3,   3,   0,   92,  67)
+RISE_FIELD(WALK,       4,   4,   0,   93,  51)
+RISE_FIELD(JUMP,       150, 115, 116, 94,  115)
+RISE_FIELD(SPIRIT_LOW, 153, 117, 118, 96,  109)
+RISE_FIELD(SPIRIT_MID, 155, 120, 121, 97,  117)
+RISE_FIELD(SPIRIT_RED, 157, 123, 116, 98,  131)
+RISE_FIELD(JUMP_LAND,  101, 102, 0,   99,  151)
+RISE_FIELD(MID_LAND,   156, 122, 0,   100, 71)
+RISE_FIELD(LOW_LAND,   154, 119, 0,   28,  33)
+RISE_FIELD(LOW_FINISH, 104, 119, 0,   29,  143)

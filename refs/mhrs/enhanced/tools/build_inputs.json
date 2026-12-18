@@ -1,0 +1,125 @@
+{
+  "plugin_sha256": "59ac319dc56286f89cb2b22cd550c11052bb9d6e15d5ee53624df5e40c09a057",
+  "plugin_size": 700416,
+  "headers": {
+    "attachment_data.h": [
+      [
+        "MLAttachmentClip ml_attachment_clips[]",
+        220488,
+        62,
+        3,
+        "I"
+      ],
+      [
+        "float ml_attachment_samples[][14]",
+        381408,
+        5456,
+        14,
+        "f"
+      ],
+      [
+        "unsigned char ml_attachment_selection[][2]",
+        370496,
+        5456,
+        2,
+        "B"
+      ],
+      [
+        "signed char ml_attachment_weapon_motion[]",
+        365040,
+        5456,
+        1,
+        "b"
+      ],
+      [
+        "unsigned short ml_attachment_weapon_age[]",
+        354128,
+        5456,
+        1,
+        "H"
+      ]
+    ],
+    "rise_sheathe330.h": [
+      [
+        "float rise_sheathe330_pose[][2][7]",
+        347296,
+        122,
+        14,
+        "f"
+      ]
+    ],
+    "rise_sacred_attachment.h": [
+      [
+        "MLAttachmentClip rise_sacred_clips[]",
+        218640,
+        16,
+        3,
+        "I"
+      ],
+      [
+        "float rise_sacred_pose[][14]",
+        271584,
+        1352,
+        14,
+        "f"
+      ],
+      [
+        "unsigned char rise_sacred_closed[]",
+        218912,
+        1352,
+        1,
+        "B"
+      ]
+    ],
+    "rise_scroll_attachment.h": [
+      [
+        "MLAttachmentClip rise_draw_double_clip",
+        218900,
+        1,
+        3,
+        "I"
+      ],
+      [
+        "float rise_scroll_pose[][14]",
+        263912,
+        137,
+        14,
+        "f"
+      ],
+      [
+        "unsigned char rise_scroll_closed[]",
+        220264,
+        137,
+        1,
+        "B"
+      ]
+    ],
+    "rise_swap_attachment.h": [
+      [
+        "MLAttachmentClip rise_swap_clips[]",
+        220404,
+        7,
+        3,
+        "I"
+      ],
+      [
+        "float rise_swap_pose[][14]",
+        231040,
+        587,
+        14,
+        "f"
+      ]
+    ]
+  },
+  "icons": {
+    "red": [
+      168516,
+      525
+    ],
+    "blue": [
+      172716,
+      519
+    ],
+    "sprite_size": 36
+  }
+}

@@ -1,0 +1,2 @@
+#define STD_MEDIA_COUNT 939u
+#define STD_EFFECT_COUNT 2507u

@@ -1,0 +1,27 @@
+MHGU 世界风格太刀 v1.3 构建说明
+
+这是 Windows Recomp 插件的 C / Rust 源码。动作、音频和特效 ARC 随配套的 Recomp 安装包提供。
+源码目录保留在 ASCII 路径下。以下命令在项目根目录的 PowerShell 中运行。
+
+一、准备
+  Windows Rust nightly-2026-10-24、rust-src、cargo-mhgu-forge 1.5.0、
+  xPack Arm GNU Toolchain 15.2.1-1.1、Python 3.10 或更新版本。
+  将 arm-none-eabi-gcc 和链接器加入 PATH。源代码依赖见 Cargo.lock。
+  $env:RUSTUP_TOOLCHAIN = "nightly-2026-10-24"
+
+二、恢复配套的动作挂点数据
+  从同一发布页下载 MHGU_WORLD_STYLE_v1.3_Recomp.zip 到源码根目录。
+  python prepare.py MHGU_WORLD_STYLE_v1.3_Recomp.zip
+  脚本先核验 NRO 的 SHA-256，再从该版本的数据表生成本地编译头文件。
+  也可以传入解压后的原始 mhw_ls_rebuild.nro。其他版本的 NRO 不能使用。
+
+三、编译和安装
+  .\build.ps1
+  成品位于 01_plugins/mhw_ls_rebuild/mhw_ls_rebuild.nro。脚本会运行重定位检查。
+  要复用随版本提供的 ARC 并换入自己的 NRO，可执行
+  python repack.py MHGU_WORLD_STYLE_v1.3_Recomp.zip 01_plugins/mhw_ls_rebuild/mhw_ls_rebuild.nro MyBuild.zip
+  将输出包中的 MHGU_WORLD_STYLE 整个目录放入 mods。不要同时启用两个版本。
+
+发布验证时使用独立的 ARM 构建目录，开启 ML_WORLD_COMBAT、ML_WORLD_INPUT_VM、ML_WORLD_PRESENTATION，
+禁用调试探针。构建环境的诊断路径可能影响散列值。发布包已对本机路径作等长脱敏。
+

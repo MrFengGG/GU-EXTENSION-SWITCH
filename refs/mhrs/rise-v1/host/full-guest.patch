@@ -1,0 +1,1847 @@
+--- a/plugin/c/gu_adapter.c
++++ b/plugin/c/gu_adapter.c
+@@ -1705,6 +1705,7 @@
+ static unsigned rise_jump_slash_ready(void *actor);
+ #if ML_WORLD_INPUT_VM
+ static unsigned rise_air_spirit_bound(void *actor);
++static unsigned rise_air_spirit_funded(void *actor);
+ static unsigned rise_air_spirit_landing(void *actor);
+ static unsigned rise_jump_slash_airborne(void *actor);
+ static void rise_jump_slash_contact(void *actor);
+@@ -1737,6 +1738,15 @@
+ static u32 world_spirit_request(void *a,u32 state,u32 action,u32 flags)
+ {
+     unsigned current=u16(a,ACTION);
++    if(state==16 && (action==48||action==49) && (u16(a,STATE)!=state||current!=action)){
++        /* F14/F38 belong to the funded MOT110 edge. GU can debit the
++         * gauge during the original action request. */
++        unsigned powered=word(a,0x2780)>=20;
++        u32 result=original_request(a,state,action,flags);
++        if(u16(a,STATE)==16 && (u16(a,ACTION)==48||u16(a,ACTION)==49))
++            rise_step_fx=(typeof(rise_step_fx)){a,byte(a,AREA),powered};
++        return result;
++    }
+     unsigned fade_third=ML_WORLD_STYLE_ENHANCED&&action==50&&(current==48||current==49);
+     unsigned spirit=action==16||action==17||action==18||action==19||
+         action==23||action==24||action==26||action==27||action==30||fade_third;
+@@ -2294,6 +2304,11 @@
+     return rise_air_spirit_attack.actor==actor&&rise_air_spirit_attack.area==byte(actor,AREA)&&
+         rise_air_spirit_attack.bind==bind_generation&&u16(actor,STATE)==16&&
+         u16(actor,ACTION)==rise_air_spirit_attack.action;
++}
++
++static unsigned rise_air_spirit_funded(void *actor)
++{
++    return rise_air_spirit_bound(actor) && rise_air_spirit_attack.paid;
+ }
+ 
+ static unsigned rise_air_spirit_landing(void *actor)
+@@ -2690,6 +2705,14 @@
+ static u32 rise_weapon_native(void *a,u32 b,u32 c,u32 d)
+ {
+     const unsigned action=u16(a,ACTION);
++    if(u16(a,STATE)==16 && action==20 && byte(a,5)==0 && local_guild(a)){
++        /* GU debits 15 gauge before binding MOT301. Remember the entry
++         * gauge so the paid draw still lights when it consumes the last 15. */
++        const unsigned paid=word(a,0x2780)>=15;
++        u32 result=rise_reckoning_weapon(a,b,c,d);
++        rise_spirit_draw_paid=(typeof(rise_spirit_draw_paid)){paid?a:0,byte(a,AREA),bind_generation};
++        return result;
++    }
+ #if ML_WORLD_INPUT_VM
+     if(u16(a,STATE)==16&&byte(a,5)==0&&
+        (action==76||(action==42&&rise_travel_attack_owned(a)))){
+@@ -2796,6 +2819,7 @@
+     if(!patches[5].enabled){restore();return 0;}
+ #elif ML_WORLD_COMBAT && ML_WORLD_PRESENTATION && ML_WORLD_STYLE_ENHANCED
+     if(!travel_fx_install()){restore();return 0;}
++    world_track_follow_install();
+ #endif
+ #if ML_WORLD_COMBAT && ML_WORLD_STYLE_ENHANCED
+     volatile uptr *ground_hit_slot=vt+0x7c4/4;
+--- /dev/null
++++ b/plugin/c/helm_landing.inc
+@@ -0,0 +1,37 @@
++static void world_helm_landing_fx(void *a)
++{
++    static unsigned binding;
++    if(!world_bound || world.actor!=(uptr)a || world.epoch!=byte(a,AREA) ||
++       world.move!=W_SILK || world.source!=W_KICK_HELM_LAND ||
++       u16(a,STATE)!=16 || u16(a,ACTION)!=w_action(W_SILK) || u16(a,MOTION)!=0x500+world.slot)
++        return;
++    float frame=real(a,FRAME);
++    if(binding==bind_generation || frame<0.f || frame>=9.f)return;
++    binding=bind_generation;
++    if(iai_host_enabled&IAI_CUT_FLASH){
++        float root[3]={real(a,0x40),real(a,0x44),real(a,0x48)};
++        iai_cut_flash_begin(a,IAI_HELM_FLASH,root);
++        return;
++    }
++    const float *body=world_bone(a,0);
++    if(body){
++        const float angles[3]={0.f,0.f,90.f};
++        world_sfx_place(a,body+12,0x4152,0,angles); /* MOT135, EPV 50/100. */
++    }
++}
++
++static void world_sakura_shell_fx(void *a,const float *point)
++{
++    /* 250/11 belongs to the first update of each original Shell000.
++       The delayed GU contacts own their own native collision marks. */
++    if(iai_host_enabled&IAI_CUT_FLASH)iai_cut_flash_begin(a,IAI_SAKURA_FLASH,point);
++    else if(iai_host_enabled)world_sfx_emit(a,point,0x41f0);
++}
++
++static void world_track_follow_install(void)
++{
++    /* Same native cEffect update entry and signature as the existing FX probe. */
++    void *tick=(void *)(main_base+0x9b7108);
++    if(word(tick,0)!=0xe92d4010u || word(tick,4)!=0xed2d8b04u)return;
++    forge_hook_create(tick,(void *)world_rise_effect_tick,(void **)&world_original_rise_effect_tick);
++}
+--- /dev/null
++++ b/plugin/c/iai_field_guest.inc
+@@ -0,0 +1,165 @@
++#define IAI_PERIMETER_GUEST
++#include "harvest_perimeter_keys.h"
++#undef IAI_PERIMETER_GUEST
++
++static void iai_field_band(void *a,IaiFieldBand *band,float inner,float outer,float elevation)
++{
++    band->inner=inner; band->outer=outer;
++    for(unsigned i=0;i<IAI_FIELD_SECTORS;++i){
++        unsigned valid=0;
++        for(unsigned j=0;j<IAI_FIELD_ROWS;++j){
++            float radius=inner+(outer-inner)*(j/(float)(IAI_FIELD_ROWS-1));
++            float ground,neighbor;
++            if(!harvest_radial_height(a,i,radius,&ground))continue;
++            unsigned next=(i+1)%IAI_FIELD_SECTORS;
++            if(!harvest_radial_height(a,next,radius,&neighbor) ||
++               harvest_abs(neighbor-ground)>12.f+radius*.055f)continue;
++            band->height[i][j]=ground+elevation;
++            valid|=1u<<j;
++        }
++        band->valid[i]=valid;
++    }
++}
++
++static void iai_harvest_perimeter_sample(void *a,IaiSnapshot *sample,float age)
++{
++    const unsigned life=harvest_perimeter_appear+harvest_perimeter_hold+harvest_perimeter_fade;
++    age-=harvest_perimeter_birth;
++    if(!(iai_host_enabled&IAI_HARVEST_PERIMETER) || age<=0.f || age>=life)return;
++    _Static_assert(harvest_perimeter_appear+harvest_perimeter_hold+harvest_perimeter_fade+1
++                   <=IAI_HARVEST_PERIMETER_POINTS,"Ribbon timeline exceeds packet");
++    IaiHarvestPerimeterSnapshot *r=&sample->harvest_perimeter;
++    const float radius=harvest_perimeter_geometry[0],elev=harvest_perimeter_geometry[1];
++    const float turn=harvest_perimeter_geometry[2];
++    unsigned whole=(unsigned)age;
++    r->count=whole+1+(age>whole+.005f);
++    r->age=age;
++    for(unsigned i=0;i<r->count;++i){
++        float time=i+1==r->count?age:(float)i;
++        unsigned yaw=(unsigned)(time*turn+.5f)&65535u;
++        unsigned sector=yaw/512;
++        float ground,next;
++        float *pos=r->points[i];
++        pos[0]=sample->field_center[0]+radius*world_sin(yaw);
++        pos[1]=sample->field_center[1]+elev;
++        pos[2]=sample->field_center[2]+radius*world_sin(yaw+16384u);
++        if(!harvest_radial_height(a,sector,radius,&ground) ||
++           !harvest_radial_height(a,(sector+1)%IAI_FIELD_SECTORS,radius,&next) ||
++           harvest_abs(next-ground)>12.f+radius*.055f)continue;
++        pos[1]=ground+(next-ground)*((yaw%512)/512.f)+elev;
++        r->valid[i/32]|=1u<<(i%32);
++    }
++}
++
++static void iai_field_sample(void *a,IaiSnapshot *sample)
++{
++    for(unsigned i=0;i<3;++i)sample->field[i].passes=0;
++    sample->field_warning=0;
++    sample->harvest_perimeter.count=0;
++    sample->harvest_perimeter.valid[0]=sample->harvest_perimeter.valid[1]=0;
++    if(!(iai_host_enabled&IAI_EXTENDED) || world_harvest.actor!=a ||
++       world_harvest.area!=byte(a,AREA) || world_harvest.frames<=0)return;
++    sample->field_serial=world_harvest.cast_serial;
++    for(unsigned i=0;i<3;++i)sample->field_center[i]=world_harvest.center[i];
++    float age=5400.f-world_harvest.frames,t=age-102.f;
++    iai_harvest_perimeter_sample(a,sample,age);
++    IaiFieldBand *inner=sample->field,*outer=inner+1,*cast=outer+1;
++    if(t>=0 && t<120){
++        float scale=1.f;
++        if(t>60)for(unsigned n=(unsigned)(t-60);n;n--)scale*=.96f;
++        inner->passes=1; inner->alpha[0]=(t<60?t:120-t)/60.f; inner->shift[0]=0;
++        iai_field_band(a,inner,1644.14f*scale,2353.56f*scale,100.f);
++    }
++    t=age-126.f;
++    if(t>=0 && t<130){
++        cast->passes=1; cast->alpha[0]=t<10?t/10.f:t<70?1.f:(130-t)/60.f; cast->shift[0]=0;
++        iai_field_band(a,cast,1260.51f,1804.40f,133.33f);
++    }
++    t=age-140.f;
++    if(t>=0){
++        enum { FADE_FIRST=31, FADE_LAST=50 };
++        float touch_age=harvest_touch.actor==a && harvest_touch.serial==sample->field_serial &&
++                        harvest_touch.emitted ? age-harvest_touch.begin : -1.f;
++        /* The red line outlives both SpacingShell010 collision objects. */
++        if(touch_age>=FADE_LAST)return;
++        float tail_alpha=1.f;
++        if(touch_age>=FADE_FIRST){
++            float phase=(touch_age-FADE_FIRST)/(FADE_LAST-FADE_FIRST);
++            tail_alpha=1.f-phase*phase*(3.f-2.f*phase);
++        }
++        /* SpacingShell switches to red at Range - WarningRange (20 - 5.5 m). */
++        float dx=real(a,0x40)-sample->field_center[0],dz=real(a,0x48)-sample->field_center[2];
++        sample->field_warning=touch_age>=0.f ||
++            dx*dx+dz*dz>IAI_HARVEST_WARNING_RADIUS*IAI_HARVEST_WARNING_RADIUS;
++        unsigned cycle=(unsigned)(t/50.f);
++        for(unsigned i=0;i<=cycle && i<3;i++){
++            float elapsed=t-(cycle-i)*50.f;
++            if(elapsed>=122.f)continue;
++            unsigned j=outer->passes++;
++            outer->alpha[j]=tail_alpha*(elapsed<12?elapsed/12.f:elapsed<22?1.f:(122.f-elapsed)/100.f);
++            outer->shift[j]=elapsed*(.2f/360.f);
++        }
++        iai_field_band(a,outer,1980.f,2017.68f,60.f);
++    }
++}
++
++static void iai_harvest_cast_sample(void *a,IaiHarvestCastSnapshot *out)
++{
++    static IaiHarvestCastSnapshot cast;
++    static void *owner;
++    static unsigned area;
++    if(!(iai_host_enabled&IAI_HARVEST_CAST) || world_harvest.actor!=a ||
++       world_harvest.area!=byte(a,AREA) || world_harvest.frames<=0){
++        owner=0;
++        out->serial=0;
++        return;
++    }
++    float age=5400.f-world_harvest.frames;
++    if(age>=IAI_HARVEST_CAST_FRAMES){
++        out->serial=0;
++        return;
++    }
++    if(owner!=a || area!=world_harvest.area || cast.serial!=world_harvest.cast_serial){
++        unsigned yaw=u16(a,HEADING);
++        cast=(IaiHarvestCastSnapshot){.serial=world_harvest.cast_serial,.stop=-1.f,
++                                      .sin_yaw=world_sin(yaw),.cos_yaw=world_sin(yaw+16384u)};
++        owner=a;
++        area=world_harvest.area;
++    }
++    unsigned casting=world.actor==(uptr)a && world.move==W_SILK && world.source==W_HARVEST &&
++                     u16(a,MOTION)==0x500+world.slot;
++    if(!casting && cast.stop<0.f){
++        cast.stop=age;
++        log_event("iai_harvest_cast_stop",(uptr)a,cast.serial,(u32)age,u16(a,MOTION));
++    }
++    const float *wrist=casting?world_bone(a,8):0;
++    unsigned frame=(unsigned)(age+.005f);
++    if(wrist && frame<IAI_HARVEST_WRIST_FRAMES && cast.wrist_count<=frame){
++        for(unsigned f=cast.wrist_count;f<=frame;++f){
++            float span=(float)(frame+1-cast.wrist_count);
++            float phase=(f+1-cast.wrist_count)/span;
++            for(unsigned i=0;i<3;++i){
++                float from=cast.wrist_count?cast.wrist[cast.wrist_count-1][i]:wrist[12+i];
++                cast.wrist[f][i]=from+(wrist[12+i]-from)*phase;
++            }
++        }
++        cast.wrist_count=frame+1;
++    }
++    if(casting && frame>=IAI_HARVEST_FIELD_BIRTH &&
++       frame<IAI_HARVEST_FIELD_BIRTH+IAI_HARVEST_FIELD_FRAMES){
++        const float *cog=world_bone(a,0);
++        unsigned slot=frame-IAI_HARVEST_FIELD_BIRTH;
++        if(cog && cast.cog_count<=slot){
++            for(unsigned f=cast.cog_count;f<=slot;++f){
++                float fraction=(f+1-cast.cog_count)/(float)(slot+1-cast.cog_count);
++                for(unsigned i=0;i<3;++i){
++                    float from=cast.cog_count?cast.cog[cast.cog_count-1][i]:cog[12+i];
++                    cast.cog[f][i]=from+(cog[12+i]-from)*fraction;
++                }
++            }
++            cast.cog_count=slot+1;
++        }
++    }
++    cast.age=age;
++    *out=cast;
++}
+--- /dev/null
++++ b/plugin/c/iai_guest.inc
+@@ -0,0 +1,696 @@
++#include "iai_snapshot.h"
++#include "iai_field_guest.inc"
++#include "spirit_frames.h"
++extern unsigned forge_iai_scene_sample_v18(const void *);
++extern void forge_iai_ribbon_sample_v1(const void *);
++static void iai_scene_tick(void *a);
++
++static struct {
++    void *actor;
++    unsigned area,serial,next;
++    float born[IAI_CUT_FLASH_SLOTS];
++    IaiCutFlashSnapshot flash[IAI_CUT_FLASH_SLOTS];
++} cut_flashes;
++
++static void iai_cut_flash_begin(void *a,unsigned epv,const float *point){
++    if(cut_flashes.actor!=a || cut_flashes.area!=byte(a,AREA))
++        cut_flashes=(typeof(cut_flashes)){.actor=a,.area=byte(a,AREA),.serial=cut_flashes.serial};
++    unsigned i=cut_flashes.next++%IAI_CUT_FLASH_SLOTS;
++    cut_flashes.born[i]=world_elapsed;
++    cut_flashes.flash[i]=(IaiCutFlashSnapshot){.serial=++cut_flashes.serial,.epv=epv,
++        .origin={point[0],point[1],point[2]}};
++    log_event("iai_cut_flash",epv,word(point,0),word(point,4),word(point,8));
++    iai_scene_tick(a);
++}
++
++static void iai_cut_flash_sample(void *a,IaiCutFlashSnapshot *out){
++    unsigned active=cut_flashes.actor==a && cut_flashes.area==byte(a,AREA) && (int16_t)u16(a,HP)>0;
++    if(!active)cut_flashes.actor=0;
++    for(unsigned i=0;i<IAI_CUT_FLASH_SLOTS;++i){
++        out[i].serial=0;
++        if(!active || !cut_flashes.flash[i].serial)continue;
++        float age=(world_elapsed-cut_flashes.born[i])*60.f;
++        if(age>=iai_cut_flash_lifetime(cut_flashes.flash[i].epv)){cut_flashes.flash[i].serial=0;continue;}
++        out[i]=cut_flashes.flash[i];
++        out[i].age=age;
++    }
++}
++
++static struct {
++    void *actor;
++    unsigned area,serial,next,sample;
++    unsigned close_binding;
++    float clock;
++    float born[IAI_WEAPON_RIBBON_SLOTS];
++    unsigned epv[IAI_WEAPON_RIBBON_SLOTS],event[IAI_WEAPON_RIBBON_SLOTS];
++} weapon_ribbon;
++
++static void iai_weapon_ribbon_advance(void *a){
++    if(weapon_ribbon.sample==sample_sequence)return;
++    weapon_ribbon.sample=sample_sequence;
++    float step=real(a,0x1c);
++    if(step>0.f && step<30.f)weapon_ribbon.clock+=step;
++}
++
++static unsigned iai_weapon_ribbon_begin(void *a,unsigned epv){
++    if(!world_rise_effect_bone(a,RISE_FX_BLADE))return 0;
++    if(weapon_ribbon.actor!=a || weapon_ribbon.area!=byte(a,AREA))
++        weapon_ribbon=(typeof(weapon_ribbon)){.actor=a,.area=byte(a,AREA),.serial=weapon_ribbon.serial};
++    iai_weapon_ribbon_advance(a);
++    unsigned i=weapon_ribbon.next++%IAI_WEAPON_RIBBON_SLOTS;
++    weapon_ribbon.born[i]=weapon_ribbon.clock;
++    weapon_ribbon.epv[i]=epv;
++    weapon_ribbon.event[i]=++weapon_ribbon.serial;
++    if(epv==IAI_SACRED_CLOSE_GLOW)weapon_ribbon.close_binding=bind_generation;
++    log_event("iai_weapon_ribbon",epv,weapon_ribbon.serial,rise_fx_raw(a),(u32)real(a,FRAME));
++    iai_scene_tick(a);
++    return 1;
++}
++
++static void iai_sacred_blade_finish(void *a){
++    if(weapon_ribbon.actor!=a)return;
++    iai_weapon_ribbon_advance(a);
++    for(unsigned i=0;i<IAI_WEAPON_RIBBON_SLOTS;++i){
++        if(!weapon_ribbon.event[i] || weapon_ribbon.epv[i]!=IAI_SACRED_CLOSE_GLOW)continue;
++        float age=weapon_ribbon.clock-weapon_ribbon.born[i];
++        log_event("iai_sacred_blade_finish",weapon_ribbon.event[i],u16(a,MOTION),(u32)(real(a,FRAME)*1000.f),(u32)(age*1000.f));
++        weapon_ribbon.event[i]=0;
++    }
++}
++
++static void iai_weapon_ribbon_sample(void *a,IaiWeaponRibbonSnapshot *out){
++    unsigned valid=weapon_ribbon.actor==a && weapon_ribbon.area==byte(a,AREA) && (int16_t)u16(a,HP)>0;
++    if(valid)iai_weapon_ribbon_advance(a);
++    if(valid && (world.move!=W_SACRED || world.source!=W_SACRED_CLOSE ||
++                 weapon_ribbon.close_binding!=bind_generation || u16(a,STATE)!=16))
++        iai_sacred_blade_finish(a);
++    const float *blade=valid?world_rise_effect_bone(a,RISE_FX_BLADE):0;
++    unsigned live=0;
++    for(unsigned i=0;i<IAI_WEAPON_RIBBON_SLOTS;++i){
++        out[i].serial=0;
++        if(!valid || !weapon_ribbon.event[i])continue;
++        float age=weapon_ribbon.clock-weapon_ribbon.born[i];
++        unsigned life=weapon_ribbon.epv[i]==IAI_SACRED_CLOSE_FLASH?IAI_SACRED_CLOSE_FLASH_LIFE:IAI_WEAPON_RIBBON_LIFE;
++        if(age>=life){weapon_ribbon.event[i]=0;continue;}
++        live=1;
++        if(!blade)continue;
++        out[i].serial=weapon_ribbon.event[i];
++        out[i].epv=weapon_ribbon.epv[i];
++        out[i].age=age;
++        for(unsigned k=0;k<16;++k)out[i].blade[k]=blade[k];
++    }
++    if(!live)weapon_ribbon.actor=0;
++}
++
++static void iai_weapon_ribbon_floor_tick(void *a){
++    if(weapon_ribbon.actor!=a || weapon_ribbon.sample==sample_sequence || u16(a,STATE)!=64)return;
++    IaiWeaponRibbonSnapshot snapshot[IAI_WEAPON_RIBBON_SLOTS]={0};
++    iai_weapon_ribbon_sample(a,snapshot);
++    forge_iai_ribbon_sample_v1(snapshot);
++}
++
++static struct {
++    void *actor;
++    unsigned area;
++    float born;
++    IaiSacredChargeSnapshot light;
++} sacred_charge_light;
++static unsigned sacred_charge_serial;
++
++static struct {
++    void *actor;
++    unsigned area,binding,motion;
++    float born;
++    IaiSacredSheatheSnapshot effect;
++} sacred_sheathe_light;
++static unsigned sacred_sheathe_serial;
++
++static unsigned iai_sacred_sheathe_begin(void *a){
++    const float *cog=world_bone(a,0);
++    if(!cog)return 0;
++    sacred_sheathe_light=(typeof(sacred_sheathe_light)){
++        .actor=a,.area=byte(a,AREA),.binding=bind_generation,.motion=u16(a,MOTION),.born=world_elapsed,
++        .effect={.serial=++sacred_sheathe_serial,.stop=-1.f}};
++    for(unsigned k=0;k<16;++k)sacred_sheathe_light.effect.cog[k]=cog[k];
++    log_event("iai_sacred_sheathe_begin",(uptr)a,sacred_sheathe_serial,u16(a,MOTION),(u32)real(a,FRAME));
++    return 1;
++}
++
++static void iai_sacred_sheathe_end(void *a){
++    if(sacred_sheathe_light.actor!=a || sacred_sheathe_light.effect.stop>=0.f)return;
++    float stop=(world_elapsed-sacred_sheathe_light.born)*60.f;
++    sacred_sheathe_light.effect.stop=stop;
++    log_event("iai_sacred_sheathe_end",(uptr)a,sacred_sheathe_light.effect.serial,(u32)(stop*1000.f),(u32)real(a,FRAME));
++}
++
++static void iai_sacred_sheathe_sample(void *a,IaiSacredSheatheSnapshot *out){
++    out->serial=0;
++    if(sacred_sheathe_light.actor!=a || sacred_sheathe_light.area!=byte(a,AREA) || (int16_t)u16(a,HP)<=0){
++        sacred_sheathe_light.actor=0;
++        return;
++    }
++    IaiSacredSheatheSnapshot *effect=&sacred_sheathe_light.effect;
++    effect->age=(world_elapsed-sacred_sheathe_light.born)*60.f;
++    if(effect->stop<0.f){
++        if(sacred_sheathe_light.binding!=bind_generation || sacred_sheathe_light.motion!=u16(a,MOTION)){
++            iai_sacred_sheathe_end(a);
++        }else{
++            const float *cog=world_bone(a,0);
++            if(cog)for(unsigned k=0;k<16;++k)effect->cog[k]=cog[k];
++        }
++    }
++    if(effect->stop>=0.f && effect->age-effect->stop>=IAI_SACRED_SHEATHE_LIFE){
++        sacred_sheathe_light.actor=0;
++        return;
++    }
++    *out=*effect;
++}
++
++static unsigned iai_start_sacred_charge(void *a,unsigned tier)
++{
++    const float *blade=world_rise_effect_bone(a,RISE_FX_BLADE);
++    const float *body=world_bone(a,0);
++    if(tier<1 || tier>3 || !blade || !body)return 0;
++    sacred_charge_light=(typeof(sacred_charge_light)){
++        .actor=a,.area=byte(a,AREA),.born=world_elapsed,
++        .light={.serial=++sacred_charge_serial,.tier=tier,.origins=1,.stop=-1.f}};
++    IaiSacredChargeSnapshot *light=&sacred_charge_light.light;
++    for(unsigned i=0;i<16;++i)light->blade[i]=blade[i];
++    for(unsigned i=0;i<3;++i)light->world[0][i]=light->body[i]=body[12+i];
++    log_event("iai_sacred_charge_emit",(uptr)a,1999+tier,u16(a,MOTION),(u32)real(a,FRAME));
++    return 1;
++}
++
++static void iai_sacred_charge_sample(void *a,IaiSacredChargeSnapshot *out)
++{
++    if(sacred_charge_light.actor!=a || sacred_charge_light.area!=byte(a,AREA) || (int16_t)u16(a,HP)<=0){
++        sacred_charge_light.actor=0;
++        return;
++    }
++    IaiSacredChargeSnapshot *light=&sacred_charge_light.light;
++    light->age=(world_elapsed-sacred_charge_light.born)*60.f;
++    unsigned charging=world.actor==(uptr)a && world.move==W_SACRED &&
++        (world.source==W_SACRED_CHARGE || world.source==W_SACRED_CHARGE_LOOP || w_sacred_is_step(world.source));
++    const float *blade=charging && light->stop<0.f?world_rise_effect_bone(a,RISE_FX_BLADE):0;
++    if(blade){
++        for(unsigned i=0;i<16;++i)light->blade[i]=blade[i];
++    }else if(light->stop<0.f){
++        light->stop=light->age;
++        log_event("iai_sacred_charge_stop",(uptr)a,light->tier,u16(a,MOTION),(u32)light->stop);
++    }
++    if(light->stop>=0.f && light->age-light->stop>=sacred_charge_tail && light->age>=sacred_charge_burst){
++        sacred_charge_light.actor=0;
++        return;
++    }
++    const float *body=world_bone(a,0);
++    if(body){
++        for(unsigned i=0;i<3;++i)light->body[i]=body[12+i];
++        for(unsigned origin=1;origin<IAI_SACRED_BURST_ANCHORS;++origin){
++            if(light->age+.005f<2.f*origin || light->origins&(1u<<origin))continue;
++            for(unsigned i=0;i<3;++i)light->world[origin][i]=light->body[i];
++            light->origins|=1u<<origin;
++        }
++    }
++    *out=*light;
++}
++static struct {
++    void *actor;
++    unsigned area,binding,raw,retain_mist,iai_guard;
++    float catch_born,flash_born;
++    IaiCounterSnapshot snapshot;
++} counter_lights[IAI_COUNTER_SLOTS];
++static unsigned counter_serial;
++
++static unsigned iai_counter_begin(void *a,unsigned epv,float frame)
++{
++    const float *joint=world_bone(a,epv==300?0:3);
++    if(!joint)return 0;
++    unsigned area=byte(a,AREA);
++    unsigned slot=0;
++    for(unsigned i=0;i<IAI_COUNTER_SLOTS;++i){
++        if(counter_lights[i].actor!=a || counter_lights[i].area!=area)
++            counter_lights[i]=(typeof(*counter_lights)){.actor=a,.area=area};
++        if(epv==300 && counter_lights[slot].snapshot.catch_serial &&
++           (!counter_lights[i].snapshot.catch_serial ||
++            counter_lights[i].catch_born<counter_lights[slot].catch_born))slot=i;
++    }
++    typeof(*counter_lights) *light=counter_lights+slot;
++    IaiCounterSnapshot *visibility=&light->snapshot;
++    if(epv==300){
++        light->raw=u16(a,MOTION);
++        light->binding=bind_generation;
++        light->retain_mist=world.move!=W_FORESIGHT;
++        light->iai_guard=world.move==W_BIG;
++        light->catch_born=world_elapsed;
++        visibility->catch_serial=++counter_serial;
++        visibility->mist_visible=0;
++        for(unsigned k=0;k<3;++k)visibility->origin[k]=joint[12+k];
++    }else{
++        light->flash_born=world_elapsed;
++        visibility->flash_serial=++counter_serial;
++        for(unsigned k=0;k<3;++k)visibility->flash[k]=joint[12+k];
++    }
++    log_event(world.move==W_FORESIGHT?"iai_foresight_emit":"iai_counter_emit",
++              (uptr)a,epv,u16(a,MOTION),(unsigned)frame);
++    iai_scene_tick(a);
++    return 1;
++}
++
++static void iai_counter_step(void *a,IaiCounterSnapshot *out)
++{
++    for(unsigned i=0;i<IAI_COUNTER_SLOTS;++i){
++        typeof(*counter_lights) *light=counter_lights+i;
++        if(light->actor!=a || light->area!=byte(a,AREA) || (int16_t)u16(a,HP)<=0){
++            light->actor=0;
++            out[i]=(IaiCounterSnapshot){0};
++            continue;
++        }
++        IaiCounterSnapshot *effect=&light->snapshot;
++        effect->catch_age=(world_elapsed-light->catch_born)*60.f;
++        effect->flash_age=(world_elapsed-light->flash_born)*60.f;
++        unsigned casting=light->binding==bind_generation && light->raw==u16(a,MOTION);
++        float frame=real(a,FRAME);
++        if(effect->catch_serial && light->iai_guard &&
++           (!casting || world.move!=W_BIG || frame>=IAI_COUNTER_DECISION_FRAME)){
++            log_event("iai_guard_end",(uptr)a,effect->catch_serial,(u32)frame,(u32)casting);
++            effect->catch_serial=0;
++        }
++        if(effect->catch_age+.005f>=foresight_catch_frames)effect->catch_serial=0;
++        if(effect->flash_age+.005f>=foresight_flash_frames)effect->flash_serial=0;
++        if(effect->catch_serial && !effect->mist_visible && effect->catch_age+.005f>=foresight_mist_delay &&
++           (casting || light->retain_mist)){
++            const float *cog=world_bone(a,0);
++            if(cog){
++                for(unsigned k=0;k<3;++k)effect->mist[k]=cog[12+k];
++                effect->mist_visible=1;
++            }
++        }
++        out[i]=*effect;
++    }
++}
++
++static struct {
++    void *actor;
++    unsigned raw,binding,area;
++    float born,last_frame;
++    IaiSheatheSnapshot snapshot;
++} sheathe_jobs[IAI_SHEATHE_SLOTS];
++static unsigned sheathe_serial;
++
++static unsigned iai_sheathe_begin(void *a,unsigned epv,float start)
++{
++    const float *blade=world_rise_effect_bone(a,RISE_FX_BLADE);
++    if(!blade)return 0;
++    for(unsigned i=0;i<IAI_SHEATHE_SLOTS;++i){
++        typeof(*sheathe_jobs) *job=sheathe_jobs+i;
++        if(job->actor)continue;
++        *job=(typeof(*job)){.actor=a,.raw=u16(a,MOTION),.binding=bind_generation,.area=byte(a,AREA),
++                           .born=world_elapsed,.last_frame=real(a,FRAME),
++                           .snapshot={.epv=epv,.serial=++sheathe_serial,.follow=IAI_SHEATHE_FOLLOW,.frame=(unsigned)start}};
++        for(unsigned k=0;k<16;++k)job->snapshot.origin[k]=blade[k];
++        log_event("iai_sheathe_light",(uptr)a,epv,job->raw,(unsigned)start);
++        iai_scene_tick(a);
++        return 1;
++    }
++    return 0;
++}
++
++static void iai_sheathe_end(void *a,unsigned epv)
++{
++    bool changed=false;
++    for(unsigned i=0;i<IAI_SHEATHE_SLOTS;++i){
++        typeof(*sheathe_jobs) *job=sheathe_jobs+i;
++        if(job->actor==a && job->snapshot.epv==epv && job->snapshot.follow==IAI_SHEATHE_FOLLOW){
++            /* A scheduled end lets the two streaks born at age 6 finish their fade. */
++            float age=(world_elapsed-job->born)*60.f;
++            job->snapshot.follow=epv==IAI_SHEATHE_LAST && age+.005f>=IAI_SHEATHE_STREAK_DELAY?IAI_SHEATHE_DRAIN:0;
++            changed=true;
++        }
++    }
++    if(changed)iai_scene_tick(a);
++}
++
++static void iai_sheathe_step(void *a,IaiSnapshot *sample,float frame)
++{
++    for(unsigned i=0;i<IAI_SHEATHE_SLOTS;++i){
++        typeof(*sheathe_jobs) *job=sheathe_jobs+i;
++        IaiSheatheSnapshot *effect=&job->snapshot;
++        sample->sheathe[i].epv=0;
++        if(!job->actor)continue;
++        float age=(world_elapsed-job->born)*60.f;
++        if(job->actor!=a || job->area!=byte(a,AREA) || (int16_t)u16(a,HP)<=0 ||
++           age+.005f>=sheathe_frames[effect->epv-IAI_SHEATHE_FIRST]){
++            job->actor=0;
++            continue;
++        }
++        bool same=job->raw==u16(a,MOTION) && job->binding==bind_generation && frame+.01f>=job->last_frame;
++        if(effect->follow && !same)effect->follow=0;
++        if(effect->follow){
++            const float *blade=world_rise_effect_bone(a,RISE_FX_BLADE);
++            if(blade)for(unsigned k=0;k<16;++k)sample->sheathe_pose[k]=blade[k];
++            else effect->follow=0;
++        }
++        effect->age=age;
++        job->last_frame=frame;
++        sample->sheathe[i]=*effect;
++    }
++}
++
++typedef struct {
++    void *actor;
++    unsigned raw,binding,area;
++    float born,last_frame,stop_age;
++    IaiSpiritSnapshot snapshot;
++    IaiScrollTailSnapshot scroll_tail;
++} IaiSpiritJob;
++static IaiSpiritJob spirit_jobs[IAI_SPIRIT_SLOTS];
++static unsigned spirit_serial;
++
++static unsigned iai_slash_lifetime(unsigned epv)
++{
++    if(epv<sizeof spirit_frames)return spirit_frames[epv];
++    if(epv>=550 && epv<=553)return sacred_frames[epv-550];
++    if(epv==14000)return water_cut_frames;
++    if(epv==IAI_TEMPERED_SILK_EPV)return tempered_silk_frames;
++    if(epv==IAI_SCROLL_LIGHT_EPV)return IAI_SCROLL_LIGHT_END;
++    return iai_aiki_lifetime(epv);
++}
++
++static unsigned iai_slash_anchor(void *a,unsigned epv,float *position)
++{
++    if(epv==14000){
++        for(unsigned k=0;k<3;++k)position[k]=real(a,0x40+4*k);
++        return 1;
++    }
++    const float *cog=world_bone(a,0);
++    if(!cog)return 0;
++    for(unsigned k=0;k<3;++k)position[k]=cog[12+k];
++    if(epv==IAI_SCROLL_LIGHT_EPV)position[1]+=10.f;
++    return 1;
++}
++
++static unsigned iai_schedule_spirit(void *a,unsigned epv)
++{
++    if(!iai_slash_lifetime(epv))return 0;
++    float position[3];
++    if(!iai_slash_anchor(a,epv,position))return 0;
++    for(unsigned i=0;i<IAI_SPIRIT_SLOTS;++i){
++        IaiSpiritJob *job=spirit_jobs+i;
++        if(job->actor)continue;
++        unsigned yaw=u16(a,HEADING);
++        *job=(IaiSpiritJob){.actor=a,.raw=u16(a,MOTION),.binding=bind_generation,.area=byte(a,AREA),
++                           .born=world_elapsed,.last_frame=real(a,FRAME),
++                           .snapshot={.epv=epv,.serial=++spirit_serial,.detached=iai_aiki_lifetime(epv)!=0,
++                                      .sin_yaw=world_sin(yaw),.cos_yaw=world_sin(yaw+16384u),
++                                      .position={position[0],position[1],position[2]}}};
++        log_event("iai_spirit_emit",(u32)(uptr)a,epv,job->raw,(u32)real(a,FRAME));
++        if(epv==551)
++            log_event("iai_sacred_second_anchor",job->snapshot.serial,word(position,0),word(position,4),word(position,8));
++        /* EPVs are dispatched after the regular snapshot in the same action tick. */
++        iai_scene_tick(a);
++        return 1;
++    }
++    return 0;
++}
++
++static void iai_scroll_tail_step(IaiSpiritJob *job,const float *position,float age)
++{
++    IaiScrollTailSnapshot *tail=&job->scroll_tail;
++    const IaiSpiritSnapshot *effect=&job->snapshot;
++    if(age+.005f<IAI_SCROLL_LIGHT_CLOUD)return;
++    if(!tail->serial){
++        tail->serial=effect->serial;
++        for(unsigned k=0;k<3;++k)tail->anchor[k]=position[k];
++        log_event("iai_scroll_tail_birth",effect->serial,word(tail->anchor,0),word(tail->anchor,4),word(tail->anchor,8));
++    }else if(age>effect->age && effect->age+.005f<IAI_SCROLL_TAIL_RELEASE){
++        /* Fit the source sweep's loss of inheritance over cloud frames 6–12. */
++        float t=.5f*(age+effect->age);
++        float inherit=(IAI_SCROLL_TAIL_RELEASE-t)/(IAI_SCROLL_TAIL_RELEASE-IAI_SCROLL_TAIL_FOLLOW);
++        if(inherit<0.f)inherit=0.f;
++        if(inherit>1.f)inherit=1.f;
++        for(unsigned k=0;k<3;++k)tail->anchor[k]+=(position[k]-effect->position[k])*inherit;
++        if(age+.005f>=IAI_SCROLL_TAIL_RELEASE)
++            log_event("iai_scroll_tail_release",effect->serial,word(tail->anchor,0),word(tail->anchor,4),word(tail->anchor,8));
++    }
++}
++
++static void iai_spirit_step(void *a,IaiSnapshot *out,float frame)
++{
++    for(unsigned i=0;i<IAI_SPIRIT_SLOTS;++i){
++        IaiSpiritJob *job=spirit_jobs+i;
++        IaiSpiritSnapshot *effect=&job->snapshot;
++        out->spirit[i].epv=0;
++        if(!job->actor)continue;
++        float age=(world_elapsed-job->born)*60.f;
++        unsigned same=job->raw==u16(a,MOTION) && job->binding==bind_generation && frame+.01f>=job->last_frame;
++        bool silk=effect->epv==IAI_TEMPERED_SILK_EPV;
++        bool sacred=iai_is_sacred_mesh(effect->epv);
++        bool spirit=iai_is_spirit_mesh(effect->epv);
++        bool scroll=effect->epv==IAI_SCROLL_LIGHT_EPV;
++        if(job->actor!=a || job->area!=byte(a,AREA) || (int16_t)u16(a,HP)<=0 ||
++           (!silk && !sacred && !spirit && !scroll && !same && !effect->detached)){
++            job->actor=0;
++            continue;
++        }
++        if(scroll && !effect->detached && (world.move!=W_SCROLL_SWAP || u16(a,STATE)!=16 ||
++                                            u16(a,ACTION)!=w_action(W_SCROLL_SWAP))){
++            if(age<IAI_SCROLL_LIGHT_START){
++                job->actor=0;
++                continue;
++            }
++            /* Record the first stopped frame so the host can finish only the layers already born. */
++            effect->detached=(unsigned)age+1;
++        }
++        if((spirit && !same) || (sacred && (!same || world.move!=W_SACRED)))
++            effect->detached=IAI_MESH_EMISSION_STOPPED;
++        if(silk && !effect->detached && (!same || frame>=100.f ||
++           world.move!=W_SILK || world.source!=W_TEMPERED)){
++            effect->detached=1;
++            job->stop_age=age;
++        }
++        if(age>=iai_slash_lifetime(effect->epv) ||
++           (silk && effect->detached && age-job->stop_age>=tempered_silk_fade)){
++            job->actor=0;
++            continue;
++        }
++        unsigned world_space=effect->epv<sizeof spirit_world_space && spirit_world_space[effect->epv];
++        if(!effect->detached && !world_space){
++            float position[3];
++            if(!iai_slash_anchor(a,effect->epv,position))continue;
++            if(scroll)iai_scroll_tail_step(job,position,age);
++            effect->position[0]=position[0];
++            /* 551 RelationPos Y=2 uses the Cog height sampled at emission. */
++            if(effect->epv!=551)effect->position[1]=position[1];
++            effect->position[2]=position[2];
++            unsigned yaw=u16(a,HEADING);
++            effect->sin_yaw=world_sin(yaw);
++            effect->cos_yaw=world_sin(yaw+16384u);
++        }
++        if(!silk && !scroll && !effect->detached && age+.005f>=7.f)effect->detached=1;
++        effect->age=age;
++        job->last_frame=frame;
++        out->spirit[i]=*effect;
++        if(scroll)out->scroll_tails[i]=job->scroll_tail;
++    }
++}
++
++static struct {
++    void *actor;
++    unsigned serial,binding,area,motion;
++    float start,last_frame;
++} shared_charge;
++
++static void iai_schedule_charge(void *a,float start)
++{
++    shared_charge.actor=a;
++    shared_charge.binding=bind_generation;
++    shared_charge.area=byte(a,AREA);
++    shared_charge.motion=u16(a,MOTION);
++    shared_charge.start=start;
++    shared_charge.last_frame=real(a,FRAME);
++    ++shared_charge.serial;
++    log_event("iai_shared_charge",(uptr)a,shared_charge.motion,(unsigned)start,shared_charge.serial);
++}
++
++static void iai_shared_charge_sample(void *a,IaiChargeSnapshot *sample,float frame)
++{
++    sample->serial=shared_charge.serial;
++    sample->visible=0;
++    float age=frame-shared_charge.start;
++    if(shared_charge.actor!=a || shared_charge.area!=byte(a,AREA) ||
++       shared_charge.binding!=bind_generation || shared_charge.motion!=u16(a,MOTION) ||
++       frame+.01f<shared_charge.last_frame || age<0.f || age>=85.f){
++        shared_charge.actor=0;
++        return;
++    }
++    shared_charge.last_frame=frame;
++    const float *body=world_bone(a,0),*left=world_bone(a,8);
++    if(!body)return;
++    for(unsigned i=0;i<16;++i){
++        sample->body[i]=body[i];
++        sample->left[i]=left?left[i]:body[i];
++    }
++    sample->frame=40.f+age;
++    sample->visible=1;
++}
++
++static void iai_wire_sample(void *a,IaiSnapshot *sample,unsigned source,float frame)
++{
++    static unsigned binding;
++    static float from[3],to[3];
++    bool sakura=source==W_SAKURA_DRAW;
++    if(!sakura && source!=W_KICK_DRAW)return;
++    float start=sakura?14.f:10.f, duration=sakura?12.f:10.f;
++    if(frame<start)return;
++    const float *hand=world_bone(a,sakura?12:8);
++    if(!hand)return;
++    if(binding!=bind_generation){
++        binding=bind_generation;
++        unsigned yaw=u16(a,HEADING);
++        float sn=world_sin(yaw),cs=world_sin(yaw+16384u);
++        /* MOT139/MOT128 HunterWireCreate, Cog-relative meters converted to GU. */
++        float x=real(a,0x40),y=real(a,0x44),z=real(a,0x48);
++        from[0]=x+(sakura?50.f:100.f)*sn;
++        from[1]=y+(sakura?80.f:100.f);
++        from[2]=z+(sakura?50.f:100.f)*cs;
++        to[0]=x+(sakura?500.f:400.f)*sn+(sakura?30.f:0.f)*cs;
++        to[1]=y+(sakura?100.f:400.f);
++        to[2]=z+(sakura?500.f:400.f)*cs-(sakura?30.f:0.f)*sn;
++    }
++    float travel=(frame-start)/duration;
++    if(travel>1.f)travel=1.f;
++    for(unsigned k=0;k<3;++k){
++        sample->wire[0][k]=hand[12+k];
++        sample->wire[1][k]=from[k]+(to[k]-from[k])*travel;
++    }
++    sample->wire_alpha=.80f;
++}
++
++static void iai_water_sample(void *a,IaiSnapshot *sample,float frame)
++{
++    static unsigned binding;
++    if(frame<0 || frame>=IAI_WATER_STANCE_END)return;
++    if(binding!=bind_generation){
++        binding=bind_generation;
++        unsigned yaw=u16(a,HEADING);
++        float sn=world_sin(yaw),cs=world_sin(yaw+16384u);
++        /* Provider 100/4020 initializes on root and unparents at F0. */
++        float *m=sample->water_anchor;
++        for(unsigned i=0;i<16;++i)m[i]=0;
++        m[0]=cs; m[2]=-sn; m[5]=1; m[8]=sn; m[10]=cs; m[15]=1;
++        for(unsigned i=0;i<3;++i)m[12+i]=real(a,0x40+4*i);
++    }
++    sample->water_binding=binding;
++    sample->water_frame=frame;
++}
++
++static void iai_scene_tick(void *a) {
++    static IaiSnapshot sample;
++    static void *owner;
++    static struct { void *actor; unsigned area,binding; float born,anchor[3]; } tempered;
++    static unsigned generation,area,latched,detached,helm_generation;
++    static float last_frame,clock_at_detach;
++    unsigned current_area=byte(a,AREA);
++    float frame=real(a,FRAME);
++    int big=world.move==W_BIG && u16(a,ACTION)==248;
++    if(owner!=a || current_area!=area || (big && (generation!=bind_generation || frame<last_frame))){
++        detached=latched=0;
++        owner=a;
++        area=current_area;
++        generation=bind_generation;
++    }
++    if(big && frame>=18 && frame<110 && (world.counter_success||world_counter_seen))latched=1;
++    if(big && latched){
++        const float *m=world_bone(a,0),*neck=world_bone(a,3);
++        const float *left=world_bone(a,8);
++        if(m && neck){
++            for(unsigned i=0;i<16;i++){
++                sample.left[i]=left?left[i]:m[i];
++                sample.body[i]=m[i]; sample.neck[i]=neck[i];
++            }
++            if(!detached){
++                /* The GU Cog's local axes differ from the source emitter.
++                   Use the same actor-facing basis as the revision 9 body EPVs. */
++                unsigned yaw=u16(a,HEADING);
++                float sn=world_sin(yaw),cs=world_sin(yaw+16384u);
++                for(unsigned i=0;i<16;i++)sample.slash[i]=0;
++                sample.slash[0]=cs; sample.slash[2]=-sn; sample.slash[5]=1;
++                sample.slash[8]=sn; sample.slash[10]=cs; sample.slash[15]=1;
++                for(unsigned i=12;i<=14;i++)sample.slash[i]=m[i];
++                if(frame>=57){
++                    detached=1;
++                    log_event("iai_scene_detach",(unsigned)frame,word(sample.slash,48),word(sample.slash,52),word(sample.slash,56));
++                }
++            }
++        }
++    }
++    sample.visible=big && latched;
++    sample.frame=frame;
++    if(detached){
++        if(big)clock_at_detach=world_elapsed-frame/60.f;
++        else sample.frame=(world_elapsed-clock_at_detach)*60.f;
++        sample.visible=sample.frame<110 ? (big ? 1u : 2u) : 0u;
++        if(!sample.visible)detached=latched=0;
++    }else if(!big)latched=0;
++    sample.sakura_binding=sample.helm_binding=sample.helm_phase=0;
++    sample.water_binding=0;
++    sample.tempered_binding=0;
++    sample.wire_alpha=0;
++    if(tempered.actor && (tempered.actor!=a || tempered.area!=current_area || (int16_t)u16(a,HP)<=0))
++        tempered.actor=0;
++    if(world_bound && world.actor==(uptr)a && world.epoch==current_area && world.move==W_SILK &&
++       u16(a,STATE)==16 && u16(a,ACTION)==w_action(W_SILK) &&
++       u16(a,MOTION)==0x500+world.slot){
++        unsigned source=world.source;
++        if(iai_host_enabled&IAI_EXTENDED){
++            iai_wire_sample(a,&sample,source,frame);
++            if(source==W_SERENE_WAIT)iai_water_sample(a,&sample,frame);
++            if(source==W_TEMPERED && frame>=21.f && frame<37.f &&
++               (world.counter_success||world_counter_seen) &&
++               (tempered.actor!=a || tempered.area!=current_area || tempered.binding!=bind_generation)){
++                /* R_Arm_03 samples the wrist at birth. The visible 4030 particles are world-space. */
++                const float *wrist=world_bone(a,12);
++                if(wrist){
++                    tempered.actor=a;tempered.area=current_area;tempered.binding=bind_generation;
++                    tempered.born=world_elapsed;
++                    for(unsigned i=0;i<3;++i)tempered.anchor[i]=wrist[12+i];
++                }
++            }
++        }
++        if(source==W_KICK_HELM_RISE)helm_generation=bind_generation;
++        bool sakura=source==W_SAKURA_CUT;
++        /* Reuse the actual descent attack window. Keep the same trail
++           through MOT133's directed, fall and landing transitions. */
++        bool helm=(source==W_KICK_HELM_RISE && frame>=76.f) ||
++            source==W_KICK_HELM_CUT || source==W_KICK_HELM_FALL;
++        if(sakura || helm){
++            void *weapon=(void *)(uptr)word(a,0x23a0);
++            const float *blade=weapon && word(weapon,0x30)==(uptr)a ? world_bone(weapon,0) : 0;
++            if(blade){
++                for(unsigned i=0;i<16;i++)sample.blade[i]=blade[i];
++                sample.sakura_binding=sakura?bind_generation:0;
++                sample.helm_binding=helm?helm_generation:0;
++                sample.helm_phase=helm?source:0;
++                sample.blade_frame=frame;
++            }
++        }
++    }
++    float tempered_age=(world_elapsed-tempered.born)*60.f;
++    if(tempered.actor==a && tempered_age>=0.f && tempered_age<16.f){
++        sample.tempered_binding=tempered.binding;
++        sample.tempered_age=tempered_age;
++        for(unsigned i=0;i<3;++i)sample.tempered_anchor[i]=tempered.anchor[i];
++    }
++    iai_spirit_step(a,&sample,frame);
++    iai_sheathe_step(a,&sample,frame);
++    iai_counter_step(a,sample.counters);
++    iai_sacred_charge_sample(a,&sample.sacred_charge);
++    iai_shared_charge_sample(a,&sample.shared_charge,frame);
++    iai_field_sample(a,&sample);
++    iai_weapon_ribbon_sample(a,sample.weapon_ribbons);
++    iai_cut_flash_sample(a,sample.cut_flashes);
++    iai_sacred_sheathe_sample(a,&sample.sacred_sheathe_light);
++    iai_harvest_cast_sample(a,&sample.harvest_cast);
++    sample.generation=generation; sample.area=area; last_frame=big?frame:0;
++    iai_host_enabled=forge_iai_scene_sample_v18(&sample);
++}
+--- /dev/null
++++ b/plugin/c/iai_motion_camera.inc
+@@ -0,0 +1,68 @@
++/* Bank 100 / MOT155, EXTRA_0. Both trigger tracks are motion-scoped.
++   Steam and Switch keys are checked by the sample's source audit. */
++#include "iai_camera_keys.h"
++static struct {
++    void *scope, *fov_owner;
++    float weight, depth, base_fov, written_fov;
++    unsigned applied, logged, generation;
++} iai_camera;
++
++static float iai_camera_weight(float frame)
++{
++    const float *in=iai_camera_keys[0],*out=iai_camera_keys[1];
++    if(frame<in[0] || frame>=out[0]+out[1])return 0;
++    if(frame>=in[0]+in[1] && frame<out[0])return 1;
++    float t=frame<out[0] ? (frame-in[0])/in[1] : (frame-out[0])/out[1];
++    float ease=.5f*(1-world_sin(16384u+(unsigned)(32768*t)));
++    return frame<out[0] ? ease : 1-ease;
++}
++
++static void iai_camera_distance(void *camera)
++{
++    if(camera!=iai_camera.scope || iai_camera.applied)return;
++    /* 0x998 is GU's local camera-depth input to the native quest camera.
++       Match the direction used by the existing sacred-sheathe local-Z adapter. */
++    float d=real(camera,0x998), offset=-100.f*iai_camera_keys[0][3]*iai_camera.weight;
++    iai_camera.depth=d;
++    set_real(camera,0x998,d+(d<0 ? offset : -offset));
++    iai_camera.applied=1;
++}
++
++static void iai_camera_update(void *camera)
++{
++    /* Native projections and HUD markers both read the resolved camera object. */
++    if(camera==iai_camera.fov_owner){
++        if(real(camera,0x3c)==iai_camera.written_fov)
++            set_real(camera,0x3c,iai_camera.base_fov);
++        iai_camera.fov_owner=0;
++    }
++    void *a=(void *)(uptr)word(camera,0x85c);
++    int active=iai_host_enabled && local_guild(a) && world.move==W_BIG &&
++               u16(a,ACTION)==248 && u16(a,MOTION)==0x5ef && (short)u16(a,HP)>0;
++    float frame=active?real(a,FRAME):0;
++    float weight=iai_camera_weight(frame);
++    if(!active || iai_camera.generation!=bind_generation)iai_camera.logged=0;
++    iai_camera.generation=bind_generation;
++    iai_camera.scope=weight>0?camera:0;
++    iai_camera.weight=weight;
++    iai_camera.applied=0;
++    world_sacred_camera_update(camera);
++    if(iai_camera.applied)set_real(camera,0x998,iai_camera.depth);
++    iai_camera.scope=0;
++    float fov=real(camera,0x3c);
++    if(weight>0 && fov>1 && fov<160){
++        iai_camera.base_fov=fov;
++        iai_camera.written_fov=fov+iai_camera_keys[0][2]*weight;
++        iai_camera.fov_owner=camera;
++        set_real(camera,0x3c,iai_camera.written_fov);
++    }
++    if(active){
++        unsigned stages=(frame>=19?1:0)|(frame>=25?2:0)|(frame>=132?4:0)|(frame>=172?8:0);
++        if(stages!=iai_camera.logged){
++            iai_camera.logged=stages;
++            log_event("iai_motion_camera",(unsigned)frame,(unsigned)(1000*weight),
++                      (unsigned)(1000*real(camera,0x3c)),iai_camera.applied);
++        }
++    }
++}
++
+--- /dev/null
++++ b/plugin/c/iai_snapshot.h
+@@ -0,0 +1,152 @@
++#ifndef IAI_SNAPSHOT_H
++#define IAI_SNAPSHOT_H
++
++#include <stdint.h>
++
++enum { IAI_EXTENDED=2, IAI_SPIRIT=4, IAI_SACRED=8, IAI_WATER_CUT=16, IAI_TEMPERED_SILK=32, IAI_SHEATHE=64, IAI_FORESIGHT=128,
++       IAI_SACRED_CHARGE=256, IAI_SACRED_CHARGE_PERIOD=360, IAI_SACRED_BURST_ANCHORS=3,
++       IAI_HARVEST_CAST=512, IAI_HARVEST_FIELD=1024, IAI_HARVEST_PERIMETER=2048,
++       IAI_HARVEST_PERIMETER_POINTS=49, IAI_SACRED_SHEATHE_LIGHT=4096,
++       IAI_SACRED_SHEATHE_LIFE=52,
++       IAI_WEAPON_RIBBON=16384, IAI_WEAPON_RIBBON_SLOTS=3, IAI_WEAPON_RIBBON_LIFE=68,
++       IAI_CUT_FLASH=32768, IAI_CUT_FLASH_SLOTS=16, IAI_CUT_FLASH_LIFE=13,
++       IAI_SCROLL_LIGHT=65536, IAI_SCROLL_LIGHT_EPV=34500,
++       IAI_SCROLL_LIGHT_START=40, IAI_SCROLL_LIGHT_CLOUD=50, IAI_SCROLL_LIGHT_SIGN_END=70,
++       IAI_SCROLL_TAIL_FOLLOW=56, IAI_SCROLL_TAIL_RELEASE=62,
++       IAI_SCROLL_LIGHT_END=88, IAI_SCROLL_NATIVE_ACTION=253,
++       IAI_AIKI_LIGHT=131072, IAI_AIKI_READY_EPV=30359, IAI_AIKI_SUCCESS_EPV=30360,
++       IAI_AIKI_SUCCESS_LIGHT_LIFE=6, IAI_AIKI_SUCCESS_OPTICS_LIFE=8, IAI_TEMPERED_ARM_EPV=34030,
++       IAI_HARVEST_TOUCH=262144, IAI_HARVEST_TOUCH_EPV=3005, IAI_HARVEST_TOUCH_LIFE=30,
++       IAI_SACRED_RELEASE_LIGHT=524288, IAI_SACRED_RELEASE_FIRST=2010, IAI_SACRED_RELEASE_LAST=2012,
++       IAI_SACRED_RELEASE_LIFE=16,
++       IAI_SACRED_CLOSE_BLADE=1048576, IAI_SACRED_CLOSE_GLOW=2020, IAI_SACRED_CLOSE_FLASH=2021,
++       IAI_SACRED_CLOSE_GLOW_KEYS=31, IAI_SACRED_CLOSE_FLASH_LIFE=22,
++       IAI_HELM_FLASH=10100, IAI_SAKURA_FLASH=25011,
++       IAI_HARVEST_WRIST_FRAMES=96, IAI_HARVEST_HAND_END=110, IAI_HARVEST_WARNING_RADIUS=1450,
++       IAI_HARVEST_FIELD_BIRTH=88, IAI_HARVEST_FIELD_FRAMES=7, IAI_HARVEST_CAST_FRAMES=234,
++       IAI_WATER_STANCE_END=180,
++       IAI_TEMPERED_SILK_EPV=34600, IAI_SHEATHE_FIRST=10200, IAI_SHEATHE_LAST=10201,
++       IAI_SPIRIT_SLOTS=8, IAI_SHEATHE_SLOTS=3, IAI_COUNTER_SLOTS=2, IAI_COUNTER_DECISION_FRAME=18,
++       IAI_FIELD_SECTORS=128, IAI_FIELD_ROWS=3 };
++enum { IAI_SHEATHE_FOLLOW=1, IAI_SHEATHE_DRAIN=2, IAI_SHEATHE_STREAK_DELAY=6 };
++enum { IAI_MESH_EMISSION_STOPPED=2 };
++static inline int iai_is_spirit_mesh(unsigned epv) {
++    return (epv>=10 && epv<=27) || epv==30;
++}
++static inline int iai_is_sacred_mesh(unsigned epv) {
++    return epv>=550 && epv<=553;
++}
++static inline unsigned iai_aiki_lifetime(unsigned epv) {
++    if(epv==IAI_AIKI_READY_EPV)return 28;
++    return epv==IAI_AIKI_SUCCESS_EPV?IAI_AIKI_SUCCESS_OPTICS_LIFE:0;
++}
++static inline unsigned iai_cut_flash_lifetime(unsigned epv) {
++    if(epv>=IAI_SACRED_RELEASE_FIRST && epv<=IAI_SACRED_RELEASE_LAST)return IAI_SACRED_RELEASE_LIFE;
++    return epv==IAI_HARVEST_TOUCH_EPV?IAI_HARVEST_TOUCH_LIFE:IAI_CUT_FLASH_LIFE;
++}
++typedef struct {
++    float inner,outer,height[IAI_FIELD_SECTORS][IAI_FIELD_ROWS],alpha[3],shift[3];
++    uint8_t valid[IAI_FIELD_SECTORS];
++    uint32_t passes;
++} IaiFieldBand;
++typedef struct {
++    uint32_t serial,visible;
++    float frame,body[16],left[16];
++} IaiChargeSnapshot;
++enum { IAI_SHARED_CHARGE_TAILS=4, IAI_SHARED_CHARGE_END=125 };
++
++typedef struct {
++    uint32_t epv,serial,detached;
++    float age,sin_yaw,cos_yaw,position[3];
++} IaiSpiritSnapshot;
++
++typedef struct {
++    uint32_t serial;
++    float anchor[3];
++} IaiScrollTailSnapshot;
++
++typedef struct {
++    uint32_t epv,serial,follow,frame;
++    float age,origin[16];
++} IaiSheatheSnapshot;
++
++typedef struct {
++    uint32_t catch_serial,flash_serial,mist_visible;
++    float catch_age,flash_age;
++    float origin[3],mist[3],flash[3];
++} IaiCounterSnapshot;
++
++typedef struct {
++    uint32_t serial,tier,origins;
++    float age,stop,blade[16],body[3],world[IAI_SACRED_BURST_ANCHORS][3];
++} IaiSacredChargeSnapshot;
++
++typedef struct {
++    uint32_t serial,wrist_count;
++    float age,stop,sin_yaw,cos_yaw;
++    float wrist[IAI_HARVEST_WRIST_FRAMES][3];
++    uint32_t cog_count;
++    float cog[IAI_HARVEST_FIELD_FRAMES][3];
++} IaiHarvestCastSnapshot;
++
++typedef struct {
++    float age;
++    uint32_t count,valid[2];
++    float points[IAI_HARVEST_PERIMETER_POINTS][3];
++} IaiHarvestPerimeterSnapshot;
++
++typedef struct {
++    uint32_t serial;
++    float age,stop,cog[16];
++} IaiSacredSheatheSnapshot;
++
++typedef struct {
++    uint32_t serial,epv;
++    float age,blade[16];
++} IaiWeaponRibbonSnapshot;
++
++typedef struct {
++    uint32_t serial,epv;
++    float age,origin[3];
++} IaiCutFlashSnapshot;
++
++typedef struct {
++    uint32_t generation,area;
++    float frame;
++    uint32_t visible;
++    float slash[16],body[16],neck[16],left[16];
++    uint32_t sakura_binding,helm_binding,helm_phase;
++    float blade_frame,blade[16];
++    float wire[2][3],wire_alpha;
++    uint32_t water_binding;
++    float water_frame,water_anchor[16];
++    uint32_t tempered_binding;
++    float tempered_age,tempered_anchor[3];
++    IaiSpiritSnapshot spirit[IAI_SPIRIT_SLOTS];
++    IaiChargeSnapshot shared_charge;
++    uint32_t field_serial;
++    float field_center[3];
++    IaiFieldBand field[3];
++    IaiSheatheSnapshot sheathe[IAI_SHEATHE_SLOTS];
++    float sheathe_pose[16];
++    IaiCounterSnapshot counters[IAI_COUNTER_SLOTS];
++    IaiSacredChargeSnapshot sacred_charge;
++    IaiHarvestCastSnapshot harvest_cast;
++    IaiHarvestPerimeterSnapshot harvest_perimeter;
++    IaiSacredSheatheSnapshot sacred_sheathe_light;
++    uint32_t field_warning;
++    uint32_t retired_hit_marks[16*6-1]; /* Keep the v14+ packet offsets. */
++    IaiWeaponRibbonSnapshot weapon_ribbons[IAI_WEAPON_RIBBON_SLOTS];
++    IaiCutFlashSnapshot cut_flashes[IAI_CUT_FLASH_SLOTS];
++    IaiScrollTailSnapshot scroll_tails[IAI_SPIRIT_SLOTS];
++    uint32_t retired_hit_response[8][4]; /* Keep the v17 packet size. */
++    uint32_t owner;
++    float clock;
++    float water_stop; /* Host only. Negative while 4020 is still emitting. */
++    float tempered_stop[IAI_SPIRIT_SLOTS];
++    float sacred_stop[IAI_SPIRIT_SLOTS]; /* Host only. Negative while emission can continue. */
++    float sacred_blade_birth[IAI_WEAPON_RIBBON_SLOTS][3]; /* Host only. World origin of the loose 2021 glow. */
++    IaiChargeSnapshot shared_charge_tails[IAI_SHARED_CHARGE_TAILS]; /* Host only. */
++} IaiSnapshot;
++
++#endif
+--- a/plugin/c/rise_ls_effect_data.h
++++ b/plugin/c/rise_ls_effect_data.h
+@@ -1,5 +1,5 @@
+ /* Generated by import_rise_iai_fx.py from EPV150 and its EFX groups. */
+-#define RISE_PRIVATE_FX_COUNT 152u
++#define RISE_PRIVATE_FX_COUNT 153u
+ static const struct { unsigned short epv,uid; unsigned char joint,delay; short detach; unsigned short life;
+  float offset[3],rotation[3]; } rise_ls_emitters[]={
+  {34600,0x413b,0,1,-1,108,{0.00000f,-10.00000f,0.00000f},{0.00000f,0.00000f,0.00000f}},
+--- a/plugin/c/rise_ls_epv.inc
++++ b/plugin/c/rise_ls_epv.inc
+@@ -56,10 +56,38 @@
+ }
+ static void rise_ls_epv_at(void *a,unsigned epv,float start)
+ {
++    if(epv==16000 && (iai_host_enabled&IAI_SACRED_SHEATHE_LIGHT) && iai_sacred_sheathe_begin(a))return;
++    if(epv==100 && (iai_host_enabled&IAI_EXTENDED)){iai_schedule_charge(a,start);return;}
++    if((epv==300 || epv==310) && (iai_host_enabled&IAI_FORESIGHT) &&
++       (world.move==W_FORESIGHT || world.move==W_SACRED ||
++        (world.move==W_SILK && world.source==W_TEMPERED)) &&
++       iai_counter_begin(a,epv,start))return;
++    if(epv>=IAI_SHEATHE_FIRST && epv<=IAI_SHEATHE_LAST){
++        if((iai_host_enabled&IAI_SHEATHE) && iai_sheathe_begin(a,epv,start))return;
++        /* The legacy 0x414c billboard fills a disc around the blade. */
++        if(epv==IAI_SHEATHE_FIRST)return;
++    }
++    if(epv==14000){
++        if((iai_host_enabled&IAI_WATER_CUT) && iai_schedule_spirit(a,epv))return;
++    }else if(epv==IAI_TEMPERED_SILK_EPV){
++        if((iai_host_enabled&IAI_TEMPERED_SILK) && iai_schedule_spirit(a,epv))return;
++    }else if((iai_host_enabled&IAI_SPIRIT) && iai_schedule_spirit(a,epv))return;
+     if(!world_sfx_ready)return;
++    unsigned host_ribbon=(epv==9000 || epv==9001) && (iai_host_enabled&IAI_WEAPON_RIBBON) &&
++        iai_weapon_ribbon_begin(a,epv);
+     unsigned raw=rise_fx_raw(a),area=byte(a,AREA);
+     for(unsigned row=0;row<sizeof(rise_ls_emitters)/sizeof(*rise_ls_emitters);++row){
+         if(rise_ls_emitters[row].epv!=epv)continue;
++        unsigned uid=rise_ls_emitters[row].uid;
++        /* 4132 is the source distortion mask. The native billboard shows it as RGB. */
++        if(host_ribbon && (uid==0x4131 || uid==0x4132 || uid==0x4133 ||
++                           uid==0x4134 || uid==0x4138 || uid==0x4139))continue;
++        if(epv==3010 && (iai_host_enabled&IAI_HARVEST_CAST) && world_harvest.actor==a &&
++           world_harvest.area==byte(a,AREA) && world_harvest.frames>0){
++            unsigned field_projection=uid==0x4127 || uid==0x4128;
++            /* Keep the secondary GPU specks on their existing path. */
++            if(uid!=0x4124 && (!field_projection || (iai_host_enabled&IAI_HARVEST_FIELD)))continue;
++        }
+         for(unsigned i=0;i<LS_FX_SLOTS;++i){
+             RiseFxJob *j=rise_fx_jobs+i;
+             if(j->actor)continue;
+@@ -75,6 +103,8 @@
+ }
+ static void rise_ls_epv_end(void *a,unsigned epv)
+ {
++    if(epv==16000)iai_sacred_sheathe_end(a);
++    if(epv>=IAI_SHEATHE_FIRST && epv<=IAI_SHEATHE_LAST)iai_sheathe_end(a,epv);
+     for(unsigned i=0;i<LS_FX_SLOTS;++i){
+         RiseFxJob *j=rise_fx_jobs+i;
+         if(j->actor!=a||rise_ls_emitters[j->row].epv!=epv)continue;
+--- a/plugin/c/rise_spirit_hud.inc
++++ b/plugin/c/rise_spirit_hud.inc
+@@ -59,6 +59,15 @@
+             put(node,0xa4+4*i,(((colors[i]>>24)*world_spirit_glow/255)<<24)|0x00ffffff);
+         rise_spirit_cell(node,context,505+rise_spirit_gauge);
+     }else if(id==RISE_SPIRIT_IMAGE){
++        if(world_spirit_regen_color){
++            /* The existing atlas bakes tex_InsideGauge's default (220,250,255)
++             * over white art. Compensate for that tint on the fill sprite. */
++            unsigned red=((world_spirit_regen_color&255u)*255u+110u)/220u;
++            unsigned green=(((world_spirit_regen_color>>8)&255u)*255u+125u)/250u;
++            u32 tint=red|(green<<8)|0x00ff0000u;
++            for(unsigned i=0;i<4;++i)
++                put(node,0xa4+4*i,(colors[i]&0xff000000u)|tint);
++        }
+         rise_spirit_cell(node,context,404+rise_spirit_gauge);
+     }else{
+         rise_spirit_cell(node,context,rise_spirit_rank*101+rise_spirit_timer);
+--- a/plugin/c/rise_travel.inc
++++ b/plugin/c/rise_travel.inc
+@@ -46,8 +46,14 @@
+ {
+     unsigned action=spirit?42:32;
+     if(preserve_air)travel_air_attack=(typeof(travel_air_attack)){a,byte(a,AREA),action};
++#if ML_WORLD_PRESENTATION
++    rise_air_ribbon=(typeof(rise_air_ribbon)){(byte(a,DRAWN)&1)?0:a,byte(a,AREA),action};
++#endif
+     ++submitting;virtual_request(a,16,action,0);--submitting;
+     const unsigned accepted=u16(a,STATE)==16&&u16(a,ACTION)==action;
++#if ML_WORLD_PRESENTATION
++    if(!accepted)rise_air_ribbon.actor=0;
++#endif
+     if(preserve_air&&!accepted)travel_air_attack.actor=0;
+     return accepted;
+ }
+--- a/plugin/c/world_adapter.inc
++++ b/plugin/c/world_adapter.inc
+@@ -107,7 +107,20 @@
+ static void *world_spirit_polygon;
+ static void *world_spirit_gui;
+ static unsigned world_spirit_glow;
++static u32 world_spirit_regen_color;
++static unsigned world_rise_iai_regen;
+ #include "rise_spirit_hud.inc"
++
++static u32 world_rise_regen_color(float elapsed)
++{
++    /* l_swd.gui.430033: pnl_InsideGauge/RISE, tex_InsideGauge.
++     * Linear RGB keys F0 (50,145,255), F30 (80,230,255), F60 (50,145,255). */
++    float frame=elapsed-60.f*(unsigned)(elapsed/60.f);
++    float strength=(frame<=30.f?frame:60.f-frame)/30.f;
++    unsigned red=(unsigned)(50.f+30.f*strength+.5f);
++    unsigned green=(unsigned)(145.f+85.f*strength+.5f);
++    return red|(green<<8)|0x00ff0000u;
++}
+ 
+ static void *world_spirit_fill(void *hud,void *gui)
+ {
+@@ -151,16 +164,18 @@
+     if(rise_spirit_owner)return;
+     u32 colors[4];
+     unsigned alpha=world_spirit_glow;
+-    if(alpha){
++    if(alpha || world_spirit_regen_color){
+         for(unsigned i=0;i<4;++i){
+             colors[i]=word(polygon,0xa4+i*4);
+-            put(polygon,0xa4+i*4,world_blend_spirit_glow(colors[i],alpha));
++            u32 color=world_spirit_regen_color?
++                (colors[i]&0xff000000u)|world_spirit_regen_color:colors[i];
++            put(polygon,0xa4+i*4,alpha?world_blend_spirit_glow(color,alpha):color);
+         }
+     }
+     // Refresh the native vertex buffers as the pulse changes and when it ends.
+     ((void (*)(void *))(main_base+WORLD_GUI_POLYGON_INVALIDATE))(polygon);
+     world_original_polygon_draw(polygon,context);
+-    if(alpha)for(unsigned i=0;i<4;++i)put(polygon,0xa4+i*4,colors[i]);
++    if(alpha || world_spirit_regen_color)for(unsigned i=0;i<4;++i)put(polygon,0xa4+i*4,colors[i]);
+ }
+ 
+ static void world_install_spirit_draw(void)
+@@ -186,6 +201,7 @@
+     world_original_spirit_hud(hud);
+ #if ML_WORLD_STYLE_ENHANCED
+     world_spirit_glow=0;
++    world_spirit_regen_color=0;
+     world_spirit_gui=(void *)(uptr)word(hud,0x24);
+     world_spirit_polygon=world_original_polygon_draw&&world_spirit_gui?
+         world_spirit_fill(hud,world_spirit_gui):0;
+@@ -196,6 +212,16 @@
+     if(remaining<=0)return;
+     void *a=(void *)(uptr)world.actor;
+     if(!local_guild(a)||byte(a,AREA)!=world.epoch||(int16_t)u16(a,HP)<=0)return;
++#if ML_WORLD_STYLE_ENHANCED
++    /* The shared timer also serves the Soaring Kick plunge. Use the 600-frame
++     * Rise palette only for the timer started by a small Iai contact. */
++    if(world_rise_iai_regen && world_regen>0){
++        unsigned rise_gauge=word(a,0x2780);
++        if(rise_gauge>0 && rise_gauge<=100)
++            world_spirit_regen_color=world_rise_regen_color((10.f-world_regen)*60.f);
++        if(world_helm_regen<=0)return;
++    }
++#endif
+     /* Sampled warm white peak and envelope in the World training recording. */
+     float frame=world_regen_hud_frame;
+     float strength=frame<20?0:frame<25?(frame-20)*0.14f:
+@@ -304,6 +330,9 @@
+ #if ML_WORLD_HELM_TRACE
+ #include "world_helm_trace.inc"
+ #endif
++#include "iai_snapshot.h"
++static unsigned iai_host_enabled;
++static unsigned iai_schedule_spirit(void *,unsigned);
+ #include "world_detector.inc"
+ static u32 world_hp(void *a,int damage,void *result,u32 flags)
+ {
+@@ -460,6 +489,10 @@
+ static void rise_contact_audio(void *,const float *,unsigned,unsigned);
+ #endif
+ #endif
++static void world_sakura_shell_fx(void *,const float *);
++static void iai_cut_flash_begin(void *,unsigned,const float *);
++static unsigned iai_start_sacred_charge(void *,unsigned);
++static void iai_scene_tick(void *);
+ #include "world_follow.inc"
+ #include "world_camera.inc"
+ #if ML_WORLD_STYLE_ENHANCED
+@@ -512,7 +545,7 @@
+ }
+ #endif
+ #include "world_audio.inc"
+-#if ML_WORLD_PRESENTATION && !ML_WORLD_STYLE_ENHANCED
++#if ML_WORLD_PRESENTATION
+ #include "world_simple_fx.inc"
+ #else
+ #include "world_effects.inc"
+@@ -623,7 +656,10 @@
+     if(d.gauge_clear){put(a,0x2780,0);set_real(a,0x3334,0);}
+     if(d.gauge_delta){int next=(int)word(a,0x2780)+d.gauge_delta;put(a,0x2780,next<0?0:next>100?100:(unsigned)next);}
+     if(d.gauge_fill)((void (*)(void *,int,int))(main_base+0x2a309c))(a,100,-1);
+-    if(d.regen_seconds)world_regen=(float)d.regen_seconds;
++    if(d.regen_seconds){
++        world_regen=(float)d.regen_seconds;
++        world_rise_iai_regen=world.move==W_SMALL;
++    }
+ }
+ static void world_cleanup(void *a,unsigned keep_hit)
+ {
+@@ -828,6 +864,12 @@
+         log_event("world_sacred_meter",(u32)(uptr)a,world.source,world.sacred_charge,
+             (((unsigned (*)(void *))(main_base+0x119ed80))(a)<<16)|word(a,0x2780));
+ #if ML_WORLD_PRESENTATION
++        unsigned charging=(d.kind==W_MOTION&&d.source==W_SACRED_CHARGE) ||
++            world.source==W_SACRED_CHARGE || world.source==W_SACRED_CHARGE_LOOP || w_sacred_is_step(world.source);
++        if((iai_host_enabled&IAI_EXTENDED)&&d.rank_delta<0&&charging){
++            if(!(iai_host_enabled&IAI_SACRED_CHARGE)||!iai_start_sacred_charge(a,world.sacred_charge))
++                world_rise_charge_flash(a,world.sacred_charge,real(a,FRAME));
++        }
+         if((world.source==W_SACRED_CHARGE||world.source==W_SACRED_CHARGE_LOOP||
+             w_sacred_is_step(world.source))&&d.rank_delta<0){
+             rise_pad_play(a,14,PAD_CHARGE);
+@@ -1156,9 +1198,20 @@
+         unsigned put_away=ML_WORLD_STYLE_ENHANCED&&state==1&&action==2;
+         if((attack||roll||put_away||(state==1&&action==0)) &&
+            u16(a,STATE)==16 && u16(a,ACTION)==w_action(world.move))return 1;
++        unsigned interrupted_iai=iai_host_enabled && world.move==W_BIG;
++        unsigned interrupted_water=(iai_host_enabled&IAI_EXTENDED) &&
++            world.move==W_SILK && world.source==W_SERENE_WAIT;
++        unsigned interrupted_tempered=(iai_host_enabled&IAI_TEMPERED_SILK) &&
++            world.move==W_SILK && world.source==W_TEMPERED;
++        unsigned interrupted_cast=(iai_host_enabled&IAI_HARVEST_CAST) &&
++            world.move==W_SILK && world.source==W_HARVEST;
++        unsigned interrupted_sacred=(iai_host_enabled&(IAI_SACRED|IAI_SACRED_SHEATHE_LIGHT|IAI_SACRED_CLOSE_BLADE)) && world.move==W_SACRED;
++        if(interrupted_sacred && world.source==W_SACRED_CLOSE)iai_sacred_sheathe_end(a);
+         world_physics_end(a);
+         world_commit(a,w_leave(&world));world_cleanup(a,0);
+         world.controls=(WControls){0};
++        if(interrupted_iai || interrupted_water || interrupted_tempered ||
++           interrupted_cast || interrupted_sacred)iai_scene_tick(a);
+         log_event("world_interrupt",(u32)(uptr)a,state,action,0);
+         return 0;
+     }
+@@ -1430,12 +1483,19 @@
+ #endif
+         unsigned automatic=world_redirection_actor==a && world.source==W_SWAP_EVADE_BACK;
+         world_redirection_actor=0;
++        if(world.swap_page){
++            if(iai_host_enabled&IAI_SCROLL_LIGHT)iai_schedule_spirit(a,IAI_SCROLL_LIGHT_EPV);
++            if(iai_host_enabled&IAI_AIKI_LIGHT)iai_schedule_spirit(a,IAI_AIKI_READY_EPV);
++        }
+         if(world_scroll_apply(a,world.swap_page)&&RISE_LS_COMMON_AUDIO)world_scroll_finish_voice(a,0);
+         world.swap_page=0;
+         if(w_swap_is_evade(world.source)){
+             /* The four Sunbreak evade nodes enter weapon-on status even
+              * when reached from the sheathed swap. */
+             unsigned was_sheathed=!(byte(a,DRAWN)&1);
++#if ML_WORLD_PRESENTATION
++            world_rise_evade_off_binding=was_sheathed?bind_generation:0;
++#endif
+             if(was_sheathed)
+                 ((void (*)(void *,unsigned))(main_base+0x2a2560))(a,1);
+             if(!automatic)world_evade_spend(a,WORLD_SWAP_EVADE_STAMINA);
+@@ -1739,8 +1799,10 @@
+     return 1;
+ }
+ #endif
++#include "iai_guest.inc"
+ static unsigned world_update(void *a,const MLObservation *b)
+ {
++    iai_scene_tick(a);
+ #if ML_WORLD_PRESENTATION && ML_WORLD_STYLE_ENHANCED
+     rise_pad_motion_tick(a);
+     world_rise_audio_tick(a);
+@@ -2136,7 +2198,7 @@
+         log_event("world_entry_refused",0x170968,monster_entry[0],monster_entry[1],0xe92d41f0u);return 0;
+     }
+ #if ML_WORLD_STYLE_ENHANCED
+-    forge_hook_create((void *)(main_base+0x24e54),(void *)world_sacred_camera_update,
++    forge_hook_create((void *)(main_base+0x24e54),(void *)iai_camera_update,
+         (void **)&world_original_sacred_camera_update);
+     if(!world_original_sacred_camera_update)return 0;
+     forge_hook_create((void *)(main_base+0x98ae4),(void *)world_thrust_hp_sum,&world_original_hp_sum);
+--- a/plugin/c/world_camera.inc
++++ b/plugin/c/world_camera.inc
+@@ -72,6 +72,7 @@
+ }
+ #endif
+ 
++#include "iai_motion_camera.inc"
+ static unsigned world_direction(float x,float z)
+ {
+     float ax=x<0?-x:x,az=z<0?-z:z;
+@@ -251,5 +252,6 @@
+     world_original_camera(camera);
+ #if ML_WORLD_STYLE_ENHANCED
+     world_sacred_camera_apply(camera);
+-#endif
+-}
++    iai_camera_distance(camera);
++#endif
++}
+--- a/plugin/c/world_detector.inc
++++ b/plugin/c/world_detector.inc
+@@ -82,7 +82,14 @@
+     float duration=world.move==W_FORESIGHT?1.0f:2.0f;
+     if((!ML_WORLD_STYLE_ENHANCED||(world.move!=W_BIG&&world.move!=W_FORESIGHT))&&world_armor<duration)world_armor=duration;
+     log_event("world_counter",(u32)(uptr)a,world.source,(u32)real(a,FRAME),type);
++    if(ML_WORLD_STYLE_ENHANCED && (iai_host_enabled&IAI_FORESIGHT) &&
++       world.move==W_FORESIGHT && u16(a,ACTION)==240){
++        log_event("foresight_skip_native_counter_fx", (u32)(uptr)a, 9, (u32)real(a,FRAME), 0);
++    }else if(iai_host_enabled && ML_WORLD_STYLE_ENHANCED && world.move==W_BIG && u16(a,ACTION)==248){
++        log_event("iai_skip_native_counter_fx", (u32)(uptr)a, 9, (u32)real(a,FRAME), 0);
++    }else{
+     ((void (*)(void *,u32,uptr,u32))(main_base+0x282624))(a,9,(uptr)a+0x2550,1);
++    }
+ }
+ static unsigned world_counter_type(unsigned type)
+ {
+@@ -216,6 +223,7 @@
+             unsigned bug=ml_ls_common_refund(world_wire.remaining,world_wire.duration,WORLD_WIRE_COUNT);
+             rise_pad_play(a,13,PAD_COUNTER);
+             log_event("rise_redirection",(uptr)a,(u32)frame,bug,world.slot);
++            if(iai_host_enabled&IAI_AIKI_LIGHT)iai_schedule_spirit(a,IAI_AIKI_SUCCESS_EPV);
+ #ifdef RISE_SE_TEMPERED_START
+             rise_swap_audio_contact(a);
+ #endif
+--- a/plugin/c/world_follow.inc
++++ b/plugin/c/world_follow.inc
+@@ -566,7 +566,8 @@
+ }
+ static void world_follow_tick(void *a,float dt)
+ {
+-    world_elapsed+=dt;
++    const float previous_elapsed=world_elapsed;
++    world_elapsed=previous_elapsed+dt;
+     for(unsigned i=0;i<WORLD_FOLLOW_CAPACITY;++i){
+         WFollow *job=world_follow+i;if(!job->live)continue;
+         /* Source2125860 retains a pending Iai shell only in action0x66.
+@@ -592,12 +593,27 @@
+ #endif
+         if(!(job->remaining>0)){job->live=0;continue;}
+         job->remaining-=dt;
+-        if(job->remaining<=0){
++        unsigned start_sakura_fx=0;
++#if ML_WORLD_PRESENTATION && ML_WORLD_STYLE_ENHANCED
++        /* One source Shell000 starts on the update after each genuine sweep
++         * contact. GU has five jobs for its damage, but only ordinal zero
++         * owns the spawn cutout. Resolve its point at this update. */
++        start_sakura_fx=!job->emitted && job->age==previous_elapsed &&
++            (job->kind==W_SAKURA_FIRST_SHELL || job->kind==W_SAKURA_SECOND_SHELL);
++#endif
++        if(job->remaining<=0 || start_sakura_fx){
+             unsigned rotate=job->kind==1||job->kind==RISE_IAI_SHELL;
+             const float *m=rotate?world_bone(target,job->bone):world_raw_bone(target,(unsigned)job->bone);
+-            if(!m){job->live=0;continue;}
++            if(!m){
++                if(job->remaining<=0)job->live=0;
++                continue;
++            }
+             float point[3];for(unsigned k=0;k<3;++k)
+                 point[k]=rotate?m[k]*job->point[0]+m[4+k]*job->point[1]+m[8+k]*job->point[2]+m[12+k]:m[12+k]+job->point[k];
++#if ML_WORLD_PRESENTATION && ML_WORLD_STYLE_ENHANCED
++            if(start_sakura_fx)world_sakura_shell_fx(a,point);
++#endif
++            if(job->remaining>0)continue;
+             /* Source2125425..563c fills unrecorded tail slots only when the
+              * last genuine contact emits. All missing slots share0.05s;
+              * existing real contacts retain their own bone/point/due time. */
+--- a/plugin/c/world_physics.inc
++++ b/plugin/c/world_physics.inc
+@@ -302,6 +302,8 @@
+ }
+ #endif
+ 
++static void iai_weapon_ribbon_floor_tick(void *);
++
+ static u32 world_floor(void *a,u32 b,u32 c,u32 d)
+ {
+ #if ML_WORLD_STYLE_ENHANCED && ML_WORLD_INPUT_VM
+@@ -342,6 +344,8 @@
+         unsigned state=u16(a,STATE);
+         if((state==4||(state==2&&u16(a,ACTION)==21))&&local_guild(a))rise_ledge_update(a);
+ #endif
++        /* Hit reactions skip the usual weapon update, but still resolve the floor. */
++        iai_weapon_ribbon_floor_tick(a);
+         return result;
+     }
+     world_physics_tick(a);++world_floor_depth;
+--- a/plugin/c/world_rise_fx.inc
++++ b/plugin/c/world_rise_fx.inc
+@@ -43,8 +43,8 @@
+ static const struct {unsigned short mot,epv,frame;} rise_ls_fx_keys[]={
+     {330,9001,0},{106,10,46},{106,100,48},
+     {107,11,33},{107,100,40},{108,100,0},{108,12,18},{108,13,36},{108,14,88},
+-    {109,100,0},{109,15,24},{110,100,14},{110,16,38},{111,100,0},{111,17,26},
+-    {112,18,42},{112,100,60},{112,19,80},{115,9000,0},{117,9000,0},{117,100,0},
++    {109,100,0},{109,15,24},{109,9001,95},{110,100,14},{110,16,38},{111,100,0},{111,17,26},
++    {112,18,42},{112,100,60},{112,19,80},{117,100,0},
+     {117,27,22},{119,26,2},{120,100,0},{120,20,12},{120,21,28},{122,22,4},
+     {123,100,0},{123,23,12},{123,24,28},{123,25,54},{147,300,0},{155,300,0},
+     {160,3010,0},{139,100,60},{159,300,5},{161,300,0},{162,300,0},{173,310,0},{170,553,6},{171,552,24},{172,551,24},{172,550,52}
+@@ -65,45 +65,55 @@
+ }
+ /* Position field particles independently of the hunter's current motion.
+  * Unlike the cast, these EPVs live in the stationary SpacingShell. */
++static struct {
++    void *actor;
++    unsigned serial,emitted;
++    float last_radius2,begin;
++} harvest_touch;
++
+ static void rise_harvest_field_fx(void *a)
+ {
+-    static struct { unsigned serial,inside; int ribbon,spark; } clock;
+-    if(a!=world_harvest.actor||byte(a,AREA)!=world_harvest.area||!world_sfx_ready)return;
+-    float age=5400-world_harvest.frames;
+-    if(age<120)return;
+-    unsigned inside=world_harvest_inside(a);
+-    if(clock.serial!=world_harvest.cast_serial){
+-        clock.serial=world_harvest.cast_serial;clock.inside=inside;
+-        clock.ribbon=-1;clock.spark=-1;
+-    }
+-    unsigned touch=inside!=clock.inside&&world_harvest_within(a,2100.f);
+-    clock.inside=inside;
+-    /* A stepped GU generator holds each luminous speck for its source
+-     * lifetime. Spread the motes around the reachable circumference. */
+-    int spark=(int)((age-120)/3),ribbon=age>=140?(int)((age-140)/20):-1;
+-    unsigned emit_spark=spark!=clock.spark,emit_ribbon=ribbon!=clock.ribbon;
+-    if(!touch&&!emit_spark&&!emit_ribbon)return;
+-    clock.spark=spark;clock.ribbon=ribbon;
+-    for(unsigned i=0;i<sizeof(rise_ls_emitters)/sizeof(*rise_ls_emitters);++i){
+-        const typeof(rise_ls_emitters[0]) *e=rise_ls_emitters+i;
+-        float point[4]={0};
+-        if(e->epv==3005&&touch){
+-            for(unsigned k=0;k<3;k++)point[k]=real(a,0x40+k*4)+e->offset[k];
+-        }else if(e->epv==3001&&(e->delay==120?emit_spark:emit_ribbon)){
+-            unsigned phase=e->delay==120?(unsigned)spark*25033u:(unsigned)ribbon*7282u;
+-            /* Source emitter spans 12..13 m around the radius-12.75 mesh.
+-             * Carry its radial and vertical variance over to the 20 m field. */
+-            unsigned seed=phase*1664525u+1013904223u;
+-            float radius=e->delay==120?(1200.f+(seed&255)*(100.f/255))*(2000.f/1275):2000.f;
+-            point[0]=world_harvest.center[0]+radius*world_sin(phase);
+-            point[2]=world_harvest.center[2]+radius*world_sin(phase+16384);
+-            if(!world_harvest_surface(a,point[0],point[2],point+1))continue;
+-            point[1]+=e->offset[1];
+-            if(e->delay==120)point[1]+=((int)((seed>>8)&255)-128)*(50.f/128);
+-        }else continue;
+-        world_sfx_place(a,point,e->uid,0,e->rotation);
+-    }
+-}
++    if(a!=world_harvest.actor || byte(a,AREA)!=world_harvest.area || world_harvest.frames<=0.f){
++        harvest_touch.actor=0;
++        return;
++    }
++    float age=5400.f-world_harvest.frames;
++    float x=real(a,0x40),z=real(a,0x48);
++    float dx=x-world_harvest.center[0],dz=z-world_harvest.center[2];
++    float radius2=dx*dx+dz*dz;
++    if(harvest_touch.actor!=a || harvest_touch.serial!=world_harvest.cast_serial){
++        harvest_touch=(typeof(harvest_touch)){.actor=a,.serial=world_harvest.cast_serial,.last_radius2=radius2};
++        return;
++    }
++    /* The native collision arrives near 17.3 m during ground crossings. */
++    const float contact_radius2=1730.f*1730.f;
++    unsigned crossed=harvest_touch.last_radius2<contact_radius2 && radius2>=contact_radius2;
++    harvest_touch.last_radius2=radius2;
++    if(age<120.f || !world_sfx_ready || harvest_touch.emitted>=2)return;
++    if(harvest_touch.emitted){
++        if(age+.005f<harvest_touch.begin+11.f)return;
++    }else{
++        if(!crossed || !world_harvest_within(a,2100.f))return;
++        harvest_touch.begin=age;
++    }
++    /* Native setHitEffect receives the near side of the hunter's collider. */
++    float inward=radius2>34.f*34.f?34.f/att_sqrt(radius2):0.f;
++    _Alignas(16) float point[4]={x-dx*inward,real(a,0x44)+40.f,z-dz*inward,0};
++    log_event("rise_harvest_touch",(uptr)a,harvest_touch.serial,harvest_touch.emitted,(u32)(age+.005f));
++    ++harvest_touch.emitted;
++    if(iai_host_enabled&IAI_HARVEST_TOUCH)iai_cut_flash_begin(a,IAI_HARVEST_TOUCH_EPV,point);
++    else{
++        static const float rotation[3]={0};
++        world_sfx_place(a,point,0x4116,0,rotation);
++        world_sfx_place(a,point,0x4118,0,rotation);
++    }
++}
++
++/* The air-attack parents use SetEffectSpecial OldState=WeaponOff.
++ * Capture the old state in the shared draw request before GU equips the blade. */
++static struct { void *actor; unsigned area,action; } rise_air_ribbon;
++static struct { void *actor; unsigned area,bind; } rise_spirit_draw_paid;
++
+ static void world_rise_fx_tick(void *a)
+ {
+     unsigned raw=rise_fx_raw(a),area=byte(a,AREA),motion=u16(a,MOTION);
+@@ -117,7 +127,29 @@
+     rise_fx_clock.actor=a;rise_fx_clock.raw=raw;rise_fx_clock.area=area;
+     rise_fx_clock.binding=bind_generation;rise_fx_clock.last=frame;
+     rise_fx_step(a);
+-    unsigned mid=rise_fx_motion(raw),offset=0;
++    unsigned mid=rise_moving_sheathe_bound(a)?9:rise_fx_motion(raw),offset=0;
++    if(rise_air_ribbon.actor){
++        if(rise_air_ribbon.actor!=a || rise_air_ribbon.area!=area ||
++           u16(a,STATE)!=16 || u16(a,ACTION)!=rise_air_ribbon.action){
++            rise_air_ribbon.actor=0;
++        }else if(last<0 && (mid==115 || mid==117 || mid==120 || mid==123)){
++            rise_air_ribbon.actor=0;
++            rise_ls_epv_at(a,9000,0);
++        }
++    }
++    /* The running and sprinting X entries share a clip with other ground
++     * draws. Use the previous action group/number to exclude just those entries. */
++    const unsigned previous_action=u16(a,0x250c);
++    const unsigned running_draw=u16(a,0x2508)==2 && (previous_action==1 || previous_action==2);
++    if(last<0 && u16(a,STATE)==16){
++        const unsigned action=u16(a,ACTION);
++        /* MOT101 can begin directly or splice in at F48 after the draw start. */
++        const unsigned draw=!running_draw && action==3 && (raw==0x573 || (mid==101 && frame<48.f));
++        const unsigned spirit=action==20 && rise_spirit_draw_paid.actor==a &&
++            rise_spirit_draw_paid.area==area && rise_spirit_draw_paid.bind==bind_generation &&
++            ml_ls_motion_source_slot((u32)(uptr)a,raw)==LS_FIELD_SPIRIT_DRAW;
++        if(draw || spirit)rise_ls_epv_at(a,9000,0);
++    }
+     if(raw==WORLD_RISE_SHEATHE_MOTION&&world_iai_put_away.actor==a&&world_iai_put_away_active(a))mid=330;
+     if((raw&255)==29&&mid==119)return;
+     if(u16(a,STATE)==16&&u16(a,ACTION)==WORLD_DIVIDING_ACTION){
+@@ -127,6 +159,7 @@
+     if(world_bound&&world.actor==(uptr)a&&world.epoch==area&&motion==0x500+world.slot){
+         switch(world.move){
+         case W_SILK:
++            if(last<0 && world.source==W_IAI_REDRAW)rise_ls_epv_at(a,9000,0);
+             if(world.source==W_HARVEST)mid=160;
+             if(world.source==W_TEMPERED)mid=159;
+             if(world.source==W_SAKURA_DRAW)mid=139;
+@@ -134,7 +167,11 @@
+                 /* Only Sakura's MOT109 ending owns this sheath puff. */
+                 mid=109;
+                 if(last<95&&frame>=95)rise_ls_epv_at(a,9001,95);
++                return; /* Sakura has its own ending state on the reused MOT109. */
+             }
++            break;
++        case W_DRAW_DOUBLE:
++            if(last<0 && !running_draw)rise_ls_epv_at(a,9000,0);
+             break;
+         case W_BIG:mid=155;break;
+         case W_FORESIGHT:mid=147;break;
+@@ -144,17 +181,53 @@
+             break;
+         case W_SACRED:
+             switch(world.source){
+-            case W_SACRED_CLOSE:mid=word(a,0x3330)?161:0;break;
++            case W_SACRED_CLOSE:
++                mid=word(a,0x3330)?161:0;
++                /* Both MOT161 leaves own 2020/2021, including the zero-gauge copy. */
++                if(iai_host_enabled&IAI_SACRED_CLOSE_BLADE){
++                    static const float glow_frames[]={126.f,126.f,122.f,120.f};
++                    static const float flash_frames[]={162.f,162.f,162.f,160.f};
++                    float glow=glow_frames[world.sheathe_level],flash=flash_frames[world.sheathe_level];
++                    if(last<glow && frame>=glow)iai_weapon_ribbon_begin(a,IAI_SACRED_CLOSE_GLOW);
++                    if(last<flash && frame>=flash){
++                        iai_sacred_blade_finish(a);
++                        iai_weapon_ribbon_begin(a,IAI_SACRED_CLOSE_FLASH);
++                    }
++                }
++                break;
+             case W_SACRED_AUTO:mid=173;break;
+             case W_SACRED_MANUAL:mid=162;break;
+-            case W_SACRED_RELEASE:mid=170;break;
++            case W_SACRED_CHARGE:
++                /* The first funded MOT163 entry requests 150/100 alongside 150/2000. */
++                if(last<0 && world.sacred_charge==1)rise_ls_epv_at(a,100,0);
++                break;
++            case W_SACRED_RELEASE:
++                mid=170;
++                /* Both Sunbreak MOT170 leaves call ResetIaiCounterMode (SetType 0). */
++                if(last<0 && (iai_host_enabled&IAI_SACRED_RELEASE_LIGHT)){
++                    const float *cog=world_bone(a,0);
++                    if(cog && world.sacred_charge<=3){
++                        unsigned epv=IAI_SACRED_RELEASE_FIRST+(world.sacred_charge>1?world.sacred_charge-1:0);
++                        iai_cut_flash_begin(a,epv,cog+12);
++                        log_event("iai_sacred_release",epv,world.sacred_charge,raw,(u32)(frame*1000.f));
++                    }
++                }
++                break;
+             case W_SACRED_FINISH:mid=171;break;
+             case W_SACRED_FINAL:mid=172;break;
+             }
+             break;
+         }
+     }
++    if(mid==155){
++        /* The source counter state starts 150/300 at entry and ends it at F18. */
++        if((iai_host_enabled&IAI_FORESIGHT) && world.move==W_BIG &&
++           last<0 && frame<IAI_COUNTER_DECISION_FRAME)iai_counter_begin(a,300,0);
++        return; /* The host drives the successful Iai layers. */
++    }
++    if(mid==135)return; /* Dedicated host Helm landing. */
+     for(unsigned i=0;i<sizeof(rise_motion_fx_keys)/sizeof(*rise_motion_fx_keys);++i){
++        if(rise_motion_fx_keys[i].epv/10000==2)continue; /* Common terrain puffs. */
+         const typeof(rise_motion_fx_keys[0]) *key=rise_motion_fx_keys+i;
+         if(key->mot!=mid)continue;
+         float start=offset+key->start,end=offset+key->end;
+@@ -190,9 +263,23 @@
+         /* MOT106 shares a clip with the insufficient-gauge Spirit I.
+          * Only the funded native action 16 enters the source o branch. */
+         if(mid==106&&u16(a,ACTION)!=16)continue;
++        /* All ranks select the source _wire children below 15 gauge.
++         * Their parent can still play the draw cue, but their aerial
++         * and landing children have no charge or slash EPV. */
++        if((mid==117 || mid==119 || mid==120 || mid==122 || mid==123) &&
++           !rise_air_spirit_funded(a))continue;
++        /* Far recoveries enter these same clips at F9/F14 and skip the
++         * source landing effect. Only the near-ground branches own it. */
++        if(mid==119 || mid==122){
++            const unsigned landing=rise_air_spirit_landing(a);
++            if(landing!=RISE_LAND_LOW && landing!=RISE_LAND_MID && landing!=RISE_LAND_RED)continue;
++        }
+         if(mid==110&&(rise_step_fx.actor!=a||rise_step_fx.area!=area||!rise_step_fx.powered))continue;
+         if(last>=at||frame<at||(epv==300&&((mid==155&&frame>=18)||(mid==147&&!world.foresight_gauge))))continue;
+-        if(epv>=550&&epv<=553)world_rise_trail(a,0x3fe6-(epv-550),epv,frame,0);
++        if(epv>=550&&epv<=553){
++            if((iai_host_enabled&IAI_SACRED)&&iai_schedule_spirit(a,epv))continue;
++            world_rise_trail(a,0x3fe6-(epv-550),epv,frame,0);
++        }
+         else rise_ls_epv_at(a,epv,at);
+     }
+ }
+--- a/plugin/c/world_simple_fx.inc
++++ b/plugin/c/world_simple_fx.inc
+@@ -122,7 +122,16 @@
+ }
+ #include "world_helm_iai_fx.inc"
+ #if ML_WORLD_STYLE_ENHANCED
++static void iai_schedule_charge(void *,float);
++static unsigned iai_sheathe_begin(void *,unsigned,float);
++static void iai_sheathe_end(void *,unsigned);
++static unsigned iai_counter_begin(void *,unsigned,float);
++static unsigned iai_sacred_sheathe_begin(void *);
++static void iai_sacred_sheathe_end(void *);
++static void iai_sacred_blade_finish(void *);
++static unsigned iai_weapon_ribbon_begin(void *,unsigned);
+ #include "world_rise_fx.inc"
++#include "helm_landing.inc"
+ #endif
+ static void world_fx_tick(void *a)
+ {
+@@ -171,7 +180,8 @@
+         log_event("world_simple_fx_ready",(u32)(uptr)a,word(world_sfx_handle,4),n,0);
+     }
+ #if ML_WORLD_STYLE_ENHANCED
+-    world_rise_fx_tick(a);
++    if(iai_host_enabled)world_helm_landing_fx(a);
++    if(iai_host_enabled&IAI_EXTENDED)world_rise_fx_tick(a);
+     return;
+ #endif
+     world_helm_stroke_tick(a);

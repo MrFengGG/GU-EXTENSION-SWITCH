@@ -1,0 +1,21 @@
+{
+  "tag": "v1.4.32-Recomp",
+  "asset": "MHGU-World-Style-Long-Sword-Rise-Port-Enhanced_v1.4.32-Recomp.zip",
+  "sha256": "26c10b1f2b4783c0346ec88bd077a3bdbc71fb5a1de7e8075c16dfa41861eaa6",
+  "payload_sha256": {
+    "romfs/nativeNX/arc/forge/world_audio.arc": "257bfa731e8cbfcd282df13f2c4037a78b29e47a931dcb74209106a5d93b40e9",
+    "romfs/nativeNX/arc/forge/world_simple_fx.arc": "7acca3b53231db5af953f6502d1f23d1f63f55f43bb5f9a4ee89b0ca1932914c",
+    "romfs/nativeNX/arc/player/quest/w07.arc": "85b8641a37696ee234ce2434248e3c7bdbe1d4ae4bd3b8f903fec2f07fc26a1e",
+    "romfs/nativeNX/arc/weapon/w07/g00.arc": "498b8241dfd99571cca3c72a2d82771e717cdb005093b1dcd7a310e179599c05",
+    "romfs/nativeNX/arc/weapon/w07/g01.arc": "f16893bed7b9370f0b36ab0f50104cd8b8aee9744fdc94ac166308fb84866007",
+    "romfs/nativeNX/arc/weapon/w07/g02.arc": "bc05abb05f1eae51326ec2a33c6ec4c760a789c1f73d2fd9792561753e710874",
+    "romfs/nativeNX/arc/weapon/w07/g04.arc": "cfab9e13ea5990716a54de686addb2e81f01880deb615ff42f9f4e934f793b12",
+    "romfs/nativeNX/arc/weapon/w07/g07.arc": "9096b0ad08cc3526d012d65478ccd6348c914e3b5869ec84ad05c26a30781dc5",
+    "romfs/nativeNX/arc/weapon/w07/g08.arc": "1dac9ca0ad6b323c21558ce58fb3043f2276bfb3a63efebb0a387485f1fe14d0",
+    "romfs/nativeNX/arc/weapon/w07/g10.arc": "99728cb8d3402701290e881c5f17502cd1d3dda25e39c86f57fe398bad334624",
+    "romfs/nativeNX/arc/weapon/w07/g11.arc": "1025ad5695da8cc25219072a847399fb7d0ef0523a74c198b2b3427b10479a8f",
+    "romfs/nativeNX/plugins/mhw_ls_rebuild.nro": "59ac319dc56286f89cb2b22cd550c11052bb9d6e15d5ee53624df5e40c09a057",
+    "romfs/nativeNX/arc/forge/rise_longsword.arc": "881a6b2aa68f09b43eb538d8a414fc8d986238503f6ceef379267d943c5e526c",
+    "romfs/nativeNX/arc/forge/rise_sacred_charge.arc": "b093234b7951e1b6f9167bfae9eef9504bed939efc3024f693bfcafbdabe96d9"
+  }
+}
