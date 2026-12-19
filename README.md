@@ -1,7 +1,22 @@
 # MHGU Switch 大气层（Atmosphère）多风格太刀实机适配与整合项目
 
+> **免责声明与开源致谢**  
+> 本项目仅做 **Nintendo Switch 实机大气层（Atmosphère）适配、稳定性修复、内存优化与独立风格整合**，全部太刀招式与核心机制归功于下方列出的原作者与上游开源项目。**切勿用于任何商业/倒卖用途，请免费获取与分享。**
+
+## 参考项目与致谢（References & Credits）
+
+| 项目 | 作者 / 仓库 | 在本项目中的用途 |
+| --- | --- | --- |
+| **Forge (Switch 实机加载器前置)** | [Fexty12573/forge](https://github.com/Fexty12573/forge)（PR #7 `bbc540f` by **Lawrence-al**） | 提供 Switch 实机 `subsdk9` 插件加载、只读页安全写入（`forge_mem_write`）、NVN ImGui 叠层与实机权限 `main.npdm`；本项目在此基础上补充了导出符号、独立「荒野风格」与键位切换、32 位 NVN/ImGui 内存防溢出加固与进程内崩溃捕获。 |
+| **MHGU 世界风格太刀 v1.3** | [CDD0321/MHGU-WORLD-STYLE-LONG-SWORD](https://github.com/CDD0321/MHGU-WORLD-STYLE-LONG-SWORD)（作者：**幼刀CDD & GPT** · [B 站演示](https://www.bilibili.com/video/BV1mTC2zKE12/)） | 提供世界风格太刀核心动作、源码、资产与道具箱独立「世界风格」设计参考。 |
+| **MHGU 崛起+曙光风格太刀 v1.32.0** | [Akumi-xu/MHRS-Style-Long-Sword-for-MHGU-Recomp](https://github.com/Akumi-xu/MHRS-Style-Long-Sword-for-MHGU-Recomp)（作者：**Akumi-xu** · [GameBanana](https://gamebanana.com/mods/753541) · [B 站演示](https://www.bilibili.com/video/BV11zCBzGEN6/)） | 提供崛起+曙光风格太刀动作、替换技菜单与预合并 ARC 资产。 |
+| **荒野太刀 · 凌越扩展 v0.353-FX311** | [zeta233/MHGU-Wilds-Long-Sword](https://github.com/zeta233/MHGU-Wilds-Long-Sword)（作者：**zeta233**） | 提供《怪物猎人 荒野》太刀动作移植（v0.353-FX311）与 Switch/Recomp 源码及资产。 |
+| **MHGURecomp 生态** | [morerokk/MHGURecomp](https://github.com/morerokk/MHGURecomp) | 上游太刀 MOD 面向的 Recomp 插件规范与运行生态参考。 |
+
+---
+
 > **给新会话的 Antigravity / 开发者快速接手说明**  
-> 本项目运行于 **美/欧版《怪物猎人 GU》v1.4.0（Title ID: `0100770008dd8000`，官方自带简繁中文）**，目标是在 **Nintendo Switch 实机大气层（Atmosphère）** 环境下稳定运行并持续优化三套高完成度太刀 MOD（**世界 v1.3 / 崛起+曙光 v1.32.0 / 荒野 v0.353**），后续视实机稳定情况演进到游戏内多风格整合与自定义功能扩展。  
+> 本项目运行于 **美/欧版《怪物猎人 GU》v1.4.0（Title ID: `0100770008dd8000`，官方自带简繁中文）**，目标是在 **Nintendo Switch 实机大气层（Atmosphère）** 环境下稳定运行并持续优化三套高完成度太刀 MOD（**世界 v1.3 NoImGui / 崛起+曙光 v1.32.0 / 荒野 v0.353-FX311 独立风格版**），后续视实机稳定情况演进到游戏内多风格整合与自定义功能扩展。  
 > **不适用于日版 MHXX（`0100C3800049C000`）**，因主程序 `main` NSO 函数与虚表偏移完全不同。
 
 ---
