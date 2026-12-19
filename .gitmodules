@@ -1,0 +1,3 @@
+[submodule "refs/wilds"]
+	path = refs/wilds
+	url = https://github.com/zeta233/MHGU-Wilds-Long-Sword.git

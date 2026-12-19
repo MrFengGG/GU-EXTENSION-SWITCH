@@ -25,9 +25,12 @@
 
 我们已经打通了完整的 **本地交叉编译 → 实机重定位与符号校验 → Switch 打包 → 崩溃反查** 闭环：
 
-1. **统一 Switch 实机 MHGU Forge 加载器（`forge/`）**：
-   - 基于 `Fexty12573/forge` PR #7（`bbc540f`，Lawrence-al 的 Switch 实机启动与 NRO 加载修复）创建本地分支 `switch-hardware-world-ls`（当前 HEAD: `35df6f4`）。
-   - 已解决原版 Forge 主线在 Switch 实机崩溃的全部根因，并额外补齐了跨三套 MOD 所需的缺失导出符号（见第 4 节）。
+1. **统一 Switch 实机 MHGU Forge 加载器（`forge/`，作为本仓库内置子项目）**：
+   - 基于 `Fexty12573/forge` PR #7（`bbc540f`，Lawrence-al 的 Switch 实机启动与 NRO 加载修复），已完整整合为本仓库 `forge/` 子项目（含已应用补丁的 `forge/libs/*` 依赖源码，克隆即可直接浏览与构建；`imgui_draw.cpp` 几何上限保护补丁亦归档于 `forge/patches/cimgui-imgui-draw-budget.patch`）。
+   - 已解决原版 Forge 主线在 Switch 实机崩溃的全部根因，补齐跨三套 MOD 的缺失导出符号，并新增：
+     - **荒野 FX311 独立第 7 风格（「荒野风格」）** 与道具箱 `X` 键切换荒野/GU 按键布局（`forge/source/forge/wilds_style.cpp`，含收刀 `ZR` 拔刀气刃斩）；
+     - **Switch 32 位 NVN/ImGui 内存防溢出加固**（关闭 Wilds 的 `AntiAliasedFill`、紧凑 NVN transient pool、移除非致命 OOM 的 `std::terminate()`、所有 `ImDrawList` 写入函数两级几何预算保护）；
+     - **进程内崩溃与异常捕获日志**（`forge/source/forge/log_file.cpp`，兼容大气层金手指，不改 `system_settings.ini`）。
    - 默认日志级别设为 `info`（`forge/data/config.ini`），上机自动在 TF 卡根目录写 `sd:/forge-loader.log`。
 2. **三套太刀 MOD 全部完成 Switch 实机适配与校验**：
    - **世界风格太刀 v1.3**（`repo/`，分支 `switch-atmosphere`，HEAD: `be7233c`）：从源码本地编译出 **完整版（Full）** 与 **无 ImGui 兜底版（NoImGui）**。
@@ -52,7 +55,7 @@ mhgu-world-ls/
 ├── verify_symbol_link.py              # 静态检查 NRO 全部强导入符号能否在 forge/subsdk.elf + nnSdk 解析
 ├── decode_crash.py                    # 解析大气层 crash_report + forge-loader.log 并用 addr2line 定位源码行号
 │
-├── forge/                             # Switch 实机 Forge 加载器源码 (分支: switch-hardware-world-ls, HEAD: 35df6f4)
+├── forge/                             # Switch 实机 Forge 加载器子项目（含独立荒野风格、内存加固与崩溃捕获）
 │   ├── subsdk.elf / subsdk.nso        # 带 -g 调试符号的 ELF（供 addr2line 反查）与 NSO（部署为 exefs/subsdk9）
 │   ├── main.npdm                      # 由 metadata/main-hardware.npdm 校验生成的实机权限 NPDM
 │   ├── data/                          # config.ini (level=info), fonts/Roboto-Medium.ttf, shaders/compiled/imgui.fbin
